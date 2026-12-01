@@ -48,9 +48,9 @@ type PartSizeStep struct {
 //
 //	SteppedPartSize(8<<20, PartSizeStep{1001, 64 << 20}, PartSizeStep{5001, 512 << 20})
 //
-// uploads the first 8 GiB of a file in parts of 8 MiB, the next 256 GiB in
-// parts of 64 MiB, and the rest in parts of 512 MiB, for a largest file of
-// about 2.7 TiB.
+// uploads the first 1,000 parts of a file (about 7.8 GiB) with 8 MiB each,
+// the next 4,000 (250 GiB) with 64 MiB, and the rest with 512 MiB, for a
+// largest file of about 2.7 TiB.
 //
 // It fails if a size is out of range, or if the steps do not come in
 // increasing order of part numbers starting after part 1.

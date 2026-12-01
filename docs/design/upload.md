@@ -37,8 +37,9 @@ Every part has 8 MiB by default. S3 allows 10,000 parts per upload, so the large
 The embedding program can decide the size of each part with `Server.PartSize`, a function from the part number to a size. The size of a file is not known when its upload starts, so the way to allow larger files without making every upload expensive is to grow the parts as an upload goes on:
 
 ```go
-// 8 MiB for the first 8 GiB of a file, 64 MiB for the next 256 GiB,
-// 512 MiB after that: files of up to about 2.7 TiB.
+// 8 MiB for the first 1,000 parts of a file (about 7.8 GiB), 64 MiB for
+// the next 4,000 (250 GiB), 512 MiB after that: files of up to about
+// 2.7 TiB.
 srv.PartSize, err = sssftp.SteppedPartSize(8<<20,
     sssftp.PartSizeStep{FromPart: 1001, Size: 64 << 20},
     sssftp.PartSizeStep{FromPart: 5001, Size: 512 << 20},
@@ -49,7 +50,7 @@ srv.PartSize, err = sssftp.SteppedPartSize(8<<20,
 
 Sizes must be within what S3 accepts for a part, from 5 MiB to 5 GiB. `SteppedPartSize` refuses others when it is called, and an upload fails at the part for which a `PartSizer` returns one.
 
-The price of larger parts is memory, since parts are held in memory while they are filled and uploaded (below). With the example above an upload uses about 40 MiB until the file passes 8 GiB, about 200 MiB until it passes 264 GiB, and about 1.5 GiB after that. See [ADR 0026](../ADR/0026-part-size-decided-by-the-embedding-program.md).
+The price of larger parts is memory, since parts are held in memory while they are filled and uploaded (below). With the example above an upload uses about 40 MiB until the file passes 7.8 GiB, about 200 MiB until it passes 258 GiB, and about 1.5 GiB after that. See [ADR 0026](../ADR/0026-part-size-decided-by-the-embedding-program.md).
 
 ## Memory bound and backpressure
 
