@@ -1177,6 +1177,162 @@ func TestShutdown(t *testing.T) {
 	})
 }
 
+// A connection may have only so many files and directories open at once,
+// over all its sessions.
+func TestMaxOpenFiles(t *testing.T) {
+	env := setup(t, func(srv *sssftp.Server) { srv.MaxOpenFiles = 3 })
+	conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	first, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	putFile(t, first, env.path("readable.bin"), []byte("x"))
+
+	// Two uploads in one session and a download in the other.
+	a, err := first.Create(env.path("open-a.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := first.Create(env.path("open-b.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := second.Open(env.path("readable.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A fourth of any kind is refused, in either session.
+	_, err = second.Create(env.path("open-d.bin"))
+	wantStatus(t, "a fourth open file, for writing", err, sftp.ErrSSHFxFailure)
+	_, err = first.Open(env.path("readable.bin"))
+	wantStatus(t, "a fourth open file, for reading", err, sftp.ErrSSHFxFailure)
+	_, err = first.ReadDir("/" + env.bucket)
+	wantStatus(t, "a directory as the fourth open handle", err, sftp.ErrSSHFxFailure)
+	// What needs no handle still works.
+	if _, err := first.Stat(env.path("readable.bin")); err != nil {
+		t.Errorf("stat with all handles in use: %v", err)
+	}
+	// A refused upload has left nothing behind and holds no upload.
+	if env.objectExists(t, "open-d.bin") {
+		t.Error("an object was stored by a refused open")
+	}
+	// A slot is free once a handle is closed, and the files that were
+	// open are not affected.
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.ReadDir("/" + env.bucket); err != nil {
+		t.Errorf("listing after a handle was closed: %v", err)
+	}
+	for _, f := range []*sftp.File{a, b} {
+		if _, err := f.Write([]byte("data")); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"open-a.bin", "open-b.bin"} {
+		if got := getFile(t, first, env.path(name)); string(got) != "data" {
+			t.Errorf("%s reads %q, want %q", name, got, "data")
+		}
+	}
+	// Another connection has a count of its own.
+	other := env.client(t)
+	for i := range 3 {
+		f, err := other.Create(env.path(fmt.Sprintf("other-%d.bin", i)))
+		if err != nil {
+			t.Fatalf("file %d of another connection: %v", i+1, err)
+		}
+		defer f.Close()
+	}
+}
+
+// The default limit applies when none is set.
+func TestMaxOpenFilesDefault(t *testing.T) {
+	env := setup(t)
+	c := env.client(t)
+	putFile(t, c, env.path("readable.bin"), []byte("x"))
+	var open []*sftp.File
+	defer func() {
+		for _, f := range open {
+			f.Close()
+		}
+	}()
+	for i := range sssftp.DefaultMaxOpenFiles {
+		f, err := c.Open(env.path("readable.bin"))
+		if err != nil {
+			t.Fatalf("open file %d: %v", i+1, err)
+		}
+		open = append(open, f)
+	}
+	_, err := c.Open(env.path("readable.bin"))
+	wantStatus(t, "an open file past the default limit", err, sftp.ErrSSHFxFailure)
+}
+
+// The server may have only so many uploads in progress at once, whichever
+// connections they are on. Downloads do not count.
+func TestMaxUploads(t *testing.T) {
+	env := setup(t, func(srv *sssftp.Server) { srv.MaxUploads = 2 })
+	clients := []*sftp.Client{env.client(t), env.client(t), env.client(t)}
+	putFile(t, clients[0], env.path("readable.bin"), []byte("x"))
+
+	a, err := clients[0].Create(env.path("upload-a.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := clients[1].Create(env.path("upload-b.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = clients[2].Create(env.path("upload-c.bin"))
+	wantStatus(t, "a third upload", err, sftp.ErrSSHFxFailure)
+	if got := getFile(t, clients[2], env.path("readable.bin")); string(got) != "x" {
+		t.Errorf("a download with all uploads in use reads %q", got)
+	}
+	// An upload that is refused for another reason does not take a slot.
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := clients[2].Mkdir(env.path("a-directory")); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		_, err := clients[2].Create(env.path("a-directory"))
+		wantStatus(t, "an upload over a directory", err, sftp.ErrSSHFxFailure)
+	}
+	// The slot that the first upload gave back is still there.
+	c, err := clients[2].Create(env.path("upload-c.bin"))
+	if err != nil {
+		t.Fatalf("an upload after one has ended: %v", err)
+	}
+	// An upload cut off with its connection gives its slot back too.
+	if _, err := b.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	clients[1].Close()
+	eventually(t, "an upload after one was cut off", func() error {
+		f, err := clients[0].Create(env.path("upload-d.bin"))
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	})
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestIdleTimeout(t *testing.T) {
 	const timeout = 500 * time.Millisecond
 	env := setup(t, func(srv *sssftp.Server) { srv.IdleTimeout = timeout })

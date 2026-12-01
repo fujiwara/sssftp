@@ -42,6 +42,8 @@ type options struct {
 	users          string
 	maxConns       int
 	maxUserConns   int
+	maxOpenFiles   int
+	maxUploads     int
 	idleTimeout    time.Duration
 	shutdownWait   time.Duration
 	otel           bool
@@ -70,6 +72,8 @@ func parseOptions(args []string) (*options, error) {
 	fl.StringVar(&o.users, "users", "", "path to a JSON file of users for public key authentication")
 	fl.IntVar(&o.maxConns, "max-connections", 0, "connections served at once; 0 means no limit")
 	fl.IntVar(&o.maxUserConns, "max-connections-per-user", 0, "connections one user may have at once; 0 means no limit")
+	fl.IntVar(&o.maxOpenFiles, "max-open-files", sssftp.DefaultMaxOpenFiles, "files and directories one connection may have open at once; 0 means no limit")
+	fl.IntVar(&o.maxUploads, "max-uploads", 0, "uploads in progress at once on the whole server; 0 means no limit")
 	fl.DurationVar(&o.idleTimeout, "idle-timeout", 10*time.Minute, "close a connection with no SFTP request for this long; 0 disables")
 	fl.DurationVar(&o.s3Timeout, "s3-timeout", sssftp.DefaultS3Timeout, "bound of each call to S3 that carries no object data (head, list, delete); 0 means no bound")
 	fl.DurationVar(&o.s3Stall, "s3-stall-timeout", sssftp.DefaultS3StallTimeout, "fail a call to S3 when no byte moves on its connection for this long; 0 means no check")
@@ -91,8 +95,8 @@ func parseOptions(args []string) (*options, error) {
 	if o.logFormat != "text" && o.logFormat != "json" {
 		return nil, fmt.Errorf("invalid -log-format %q: must be text or json", o.logFormat)
 	}
-	if o.maxConns < 0 || o.maxUserConns < 0 {
-		return nil, errors.New("invalid -max-connections or -max-connections-per-user: must not be negative")
+	if o.maxConns < 0 || o.maxUserConns < 0 || o.maxOpenFiles < 0 || o.maxUploads < 0 {
+		return nil, errors.New("invalid -max-connections, -max-connections-per-user, -max-open-files or -max-uploads: must not be negative")
 	}
 	trusted, err := parseTrustedNetworks(proxyTrusted)
 	if err != nil {
@@ -157,6 +161,8 @@ func run(ctx context.Context, args []string) error {
 		Logger:                logger,
 		MaxConnections:        o.maxConns,
 		MaxConnectionsPerUser: o.maxUserConns,
+		MaxOpenFiles:          o.maxOpenFiles,
+		MaxUploads:            o.maxUploads,
 		IdleTimeout:           o.idleTimeout,
 		S3Timeout:             orDisabled(o.s3Timeout),
 		S3StallTimeout:        orDisabled(o.s3Stall),
@@ -172,6 +178,11 @@ func run(ctx context.Context, args []string) error {
 	}
 	if o.authFailures > 0 {
 		srv.AuthLimiter = sssftp.NewMemoryAuthLimiter(o.authFailures, o.authWindow)
+	}
+	// the 0 of the flag means no limit, which is negative to the Server,
+	// for which 0 means the default
+	if o.maxOpenFiles == 0 {
+		srv.MaxOpenFiles = -1
 	}
 	if o.accessKeyLogin {
 		srv.PasswordAuthenticator = &sssftp.AccessKeyAuthenticator{

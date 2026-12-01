@@ -55,6 +55,8 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | `-users` | | Path to a JSON file of users for public key authentication |
 | `-max-connections` | `0` | Connections served at once. `0` means no limit |
 | `-max-connections-per-user` | `0` | Connections one user may have at once. `0` means no limit |
+| `-max-open-files` | `32` | Files and directories one connection may have open at once. `0` means no limit |
+| `-max-uploads` | `0` | Uploads in progress at once on the whole server. `0` means no limit |
 | `-idle-timeout` | `10m` | Close a connection with no SFTP request for this long. `0` disables |
 | `-s3-timeout` | `30s` | Bound of each call to S3 that carries no object data (head, list, delete). `0` means no bound |
 | `-s3-stall-timeout` | `5m` | Fail a call to S3 when no byte moves on its connection for this long. `0` means no check |

@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// DefaultMaxOpenFiles is the number of files and directories one connection
+// may have open at once.
+const DefaultMaxOpenFiles = 32
+
 // DefaultHandshakeTimeout is how long a connection may take to complete the
 // SSH handshake, authentication included.
 const DefaultHandshakeTimeout = 2 * time.Minute
@@ -12,9 +16,28 @@ const DefaultHandshakeTimeout = 2 * time.Minute
 // connLimits counts the connections of a Server against its limits.
 // The zero value is ready to use.
 type connLimits struct {
-	mu     sync.Mutex
-	total  int
-	byUser map[string]int
+	mu      sync.Mutex
+	total   int
+	byUser  map[string]int
+	uploads int
+}
+
+// acquireUpload takes a slot for an upload. It reports false when max
+// uploads are in progress already. A max of zero means no limit.
+func (l *connLimits) acquireUpload(max int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if max > 0 && l.uploads >= max {
+		return false
+	}
+	l.uploads++
+	return true
+}
+
+func (l *connLimits) releaseUpload() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.uploads--
 }
 
 // acquire takes a slot for a new connection. It reports false when max

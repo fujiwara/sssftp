@@ -63,14 +63,12 @@ decides the memory is how many transfers run at once, not how many
 clients are connected. It still adds up, to about 150 MiB for a thousand,
 which is what the idle timeout is for.
 
-**Without a limit on connections, memory has no limit.** A hundred uploads
-at once took 2.1 GiB. `MaxConnections` is what bounds it
-([design/security.md](design/security.md#limits)): the memory to give an
-instance is about 20 MiB plus 65 MiB for every connection allowed, if each
-uploads one file at a time. A connection may open several files, and each
-upload counts. `MaxConnections` limits connections, not transfers: there
-is no setting that lets many clients stay connected while only some
-transfer at once.
+**Without a limit on uploads, memory has no limit.** A hundred uploads at
+once took 2.1 GiB. `MaxUploads` is what bounds it
+([design/security.md](design/security.md#what-the-server-can-take)): the
+memory to give an instance is about 20 MiB, plus 65 MiB for every upload
+allowed at once, plus what the downloads and the connections take. `MaxConnections` limits connections, not transfers: many clients can stay
+connected while `MaxUploads` lets only some of them upload at once.
 
 **Throughput on this machine is about 500 MiB/s for uploads and 800 MiB/s
 for downloads** with ten or more connections, and 150 and 186 MiB/s on a

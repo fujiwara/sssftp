@@ -35,21 +35,17 @@ func TestTrackedListerReportsTheFirstError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			var closeErr error
-			h := &handler{}
-			l, err := h.openLister(failingLister{tc.list(1)}, func(err error) {
+			l := &trackedLister{ListerAt: failingLister{tc.list(1)}, closed: func(err error) {
 				calls++
 				closeErr = err
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			}}
 			page := make([]os.FileInfo, 10)
 			if n, err := l.ListAt(page, 0); n != 1 || err != nil {
 				t.Fatalf("first page: %d, %v", n, err)
 			}
 			l.ListAt(page, 1)
 			l.ListAt(page, 1)
-			l.(io.Closer).Close()
+			l.Close()
 			if calls != 1 {
 				t.Errorf("the close was reported %d times, want 1", calls)
 			}

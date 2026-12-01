@@ -74,14 +74,16 @@ err := srv.Serve(ctx, listener)
 |---|---|
 | `MaxConnections` | Connections served at once, those that have not logged in yet included. A further connection is closed as it arrives |
 | `MaxConnectionsPerUser` | Connections of one user (`Session.User`) at once. A further login is closed right after it authenticates |
+| `MaxOpenFiles` | Files and directories one connection may have open at once, over all its sessions. 32 by default. An open past it is refused |
+| `MaxUploads` | Uploads in progress at once on the whole server. An open for writing past it is refused |
 | `IdleTimeout` | A connection on which no SFTP request has been served for this long is closed |
 | `HandshakeTimeout` | A connection that has not completed the SSH handshake, authentication included, after this long is closed. Two minutes by default |
 
-All but the handshake timeout are off by default in the library. The reference server sets an idle timeout of ten minutes.
+All but the handshake timeout and the limit on open files are off by default in the library. The reference server sets an idle timeout of ten minutes.
 
 What idle means: no SFTP request is being served, and none has been for the timeout. A request that takes long, such as the close that completes a large upload, is not idleness. An open file on which nothing is read or written is: such a connection is closed, which aborts the upload. SSH keepalive messages are not SFTP requests and do not keep a connection open. See [ADR 0019](../ADR/0019-connection-limits-and-idle-timeout.md).
 
-Memory use of the gateway is bounded by `MaxConnections` times the memory of the transfers one connection can run, which the client decides by how many files it opens at once.
+Memory is bounded by `MaxUploads` times the memory of an upload, plus that of the downloads and of the connections themselves. Without `MaxUploads` the bound is `MaxConnections` times `MaxOpenFiles` times the memory of an open file, which is more than an instance has. See [security.md](security.md#what-one-connection-can-take).
 
 ## Behind a load balancer
 
