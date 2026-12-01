@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -51,6 +52,16 @@ type Server struct {
 	// DefaultHandshakeTimeout is used.
 	HandshakeTimeout time.Duration
 
+	// Observer is told what the server does, for metrics and traces.
+	// See the otelsftp package.
+	Observer Observer
+	// ConfigureS3 changes the options of the S3 client made for each
+	// connection, after the Session has been applied to them. It is the
+	// place for tracing and metrics of the S3 calls, retries, and an HTTP
+	// client of one's own. It must not set credentials: they are the
+	// user's.
+	ConfigureS3 func(*s3.Options)
+
 	// EventHook receives login and file operation events.
 	// If nil, events are written to Logger.
 	EventHook EventHook
@@ -81,6 +92,13 @@ func (s *Server) logger() *slog.Logger {
 		return s.Logger
 	}
 	return slog.Default()
+}
+
+func (s *Server) observer() Observer {
+	if s.Observer != nil {
+		return s.Observer
+	}
+	return noopObserver{}
 }
 
 func (s *Server) eventHook() EventHook {
@@ -216,6 +234,8 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		return
 	}
 	defer s.limits.release()
+	observer := s.observer()
+	defer observer.ConnectionOpened(ctx)()
 	state := &connState{cancel: cancel}
 	if !s.shutdown.addConn(state) {
 		// accepted as the server began to shut down
@@ -244,9 +264,11 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		nc.Close()
 		return
 	}
-	// record tells the limiter an outcome. It has a deadline of its own:
-	// the handshake's may have passed when a failure is recorded.
-	record := func(user string, success bool) {
+	// record tells the observer and the limiter an outcome. The limiter
+	// gets a deadline of its own: the handshake's may have passed when a
+	// failure is recorded.
+	record := func(user, method string, success bool) {
+		observer.Login(ctx, method, success)
 		if limiter == nil {
 			return
 		}
@@ -258,7 +280,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	// What authentication on this connection came to, for the limiter.
 	// The callback is called by the handshake below, on this goroutine's
 	// behalf, before NewServerConn returns.
-	var user string
+	var user, loginMethod string
 	var publicKeyTried bool
 	cfg, err := s.sshConfig(handshakeCtx)
 	if err != nil {
@@ -278,12 +300,15 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	}
 	connCfg.AuthLogCallback = func(meta ssh.ConnMetadata, method string, err error) {
 		user = meta.User()
+		if err == nil {
+			loginMethod = method
+		}
 		if err == nil || method == "none" || errors.Is(err, errAuthLimited) {
 			return
 		}
 		logger.InfoContext(ctx, "authentication attempt failed", "user", meta.User(), "method", method)
 		if method == "password" {
-			record(meta.User(), false)
+			record(meta.User(), "password", false)
 		}
 	}
 	conn, chans, reqs, err := ssh.NewServerConn(nc, &connCfg)
@@ -300,12 +325,12 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		// public key attempts count as one failure, and only when the
 		// connection ends without a login.
 		if publicKeyTried {
-			record(user, false)
+			record(user, "publickey", false)
 		}
 		return
 	}
 	defer conn.Close()
-	record(conn.User(), true)
+	record(conn.User(), loginMethod, true)
 	if !state.setLoggedIn() {
 		// the server began to shut down during the handshake
 		return
@@ -339,13 +364,15 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 
 	h := &handler{
 		ctx:       ctx,
-		client:    newS3Client(sess),
+		client:    newS3Client(sess, s.ConfigureS3),
 		resolver:  pathStyleResolver{},
 		uploadCfg: s.uploadConfig(),
 		emit:      emit,
 		logger:    logger.With("user", user),
 		home:      cleanPath(sess.HomeDirectory),
 		conn:      state,
+		observer:  observer,
+		user:      user,
 	}
 	if s.IdleTimeout > 0 {
 		h.act = newActivity()

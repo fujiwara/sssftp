@@ -31,6 +31,7 @@ The gateway keeps no state on local disk. Any number of instances can run behind
 | Path | Content |
 |---|---|
 | `sssftp` (module root) | The library: `Server`, the interfaces, the SFTP handlers, the S3 backend |
+| `otelsftp` | Metrics and traces with OpenTelemetry, as an `Observer` |
 | `cmd/sssftp` | Reference server: static user file and S3 access key login |
 
 ## Dependencies
@@ -54,6 +55,7 @@ srv := &sssftp.Server{
     PasswordAuthenticator:  myAuth, // optional
     AuthLimiter:            sssftp.NewMemoryAuthLimiter(10, time.Minute), // optional
     EventHook:              myHook, // optional
+    Observer:               obs,    // optional, see observability.md
     Logger:                 logger,
 }
 err := srv.Serve(ctx, listener)
@@ -132,13 +134,8 @@ Only the `sftp` subsystem is served. Shell, exec, port forwarding, and agent for
 
 A `context.Context` scoped to the connection is passed through every layer down to the S3 calls.
 
-## Extension points for operations
+## Observability
 
-These are not implemented in the proof of concept. The structure above leaves room for each.
+Logs go to `Server.Logger`, audit events to `Server.EventHook`, and metrics and traces through `Server.Observer`, which the `otelsftp` package implements with OpenTelemetry. `Server.ConfigureS3` changes the options of the S3 client made for each connection, which is where the tracing of S3 calls, a retry policy, or an HTTP client of one's own is set. See [observability.md](observability.md).
 
-| Feature | Where it attaches |
-|---|---|
-| Audit events | `EventHook` receives login and file operation events. The default implementation logs them with `slog` |
-| Metrics and traces | The connection context carries through all layers. Instrumentation attaches to the S3 client middleware and to `EventHook` |
-
-Events must never contain secrets (passwords, secret access keys).
+Events never contain secrets (passwords, secret access keys).

@@ -2,11 +2,13 @@ package sssftp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/pkg/sftp"
 )
 
 const (
@@ -33,8 +35,9 @@ type reader struct {
 	bucket string
 	key    string
 	size   int64
-	// onClose is called once with the number of bytes served.
-	onClose func(read int64)
+	// onClose is called once with the number of bytes served and the
+	// first error a read failed with.
+	onClose func(read int64, err error)
 	// act, if set, is told when a read is being served.
 	act *activity
 
@@ -43,10 +46,11 @@ type reader struct {
 	buf      []byte        // data of the object starting at bufStart
 	bufStart int64
 	served   int64
+	firstErr error
 	closed   bool
 }
 
-func newReader(ctx context.Context, client getObjectAPI, bucket, key string, size int64, onClose func(int64)) *reader {
+func newReader(ctx context.Context, client getObjectAPI, bucket, key string, size int64, onClose func(int64, error)) *reader {
 	return &reader{ctx: ctx, client: client, bucket: bucket, key: key, size: size, onClose: onClose}
 }
 
@@ -66,13 +70,16 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 	if r.body == nil || off < r.bufStart || off > streamPos+readSkipLimit {
 		streamPos = max(0, off-readBehind)
 		if err := r.restart(streamPos); err != nil {
+			r.failed(err)
 			return 0, err
 		}
 	}
 	if need := end - streamPos; need > 0 {
 		if err := r.fill(int(need)); err != nil {
 			r.reset()
-			return 0, sftpError(err)
+			err = sftpError(err)
+			r.failed(err)
+			return 0, err
 		}
 	}
 	n := copy(p, r.buf[off-r.bufStart:end-r.bufStart])
@@ -82,6 +89,22 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 		return n, io.EOF
 	}
 	return n, nil
+}
+
+// failed remembers the first error of the transfer. The caller holds r.mu.
+func (r *reader) failed(err error) {
+	if r.firstErr == nil {
+		r.firstErr = err
+	}
+}
+
+// TransferError implements sftp.TransferError. It is called before Close
+// when the connection ends while the file is still open: the download was
+// interrupted, however the reads so far went.
+func (r *reader) TransferError(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failed(fmt.Errorf("download interrupted: %w", errors.Join(sftp.ErrSSHFxConnectionLost, err)))
 }
 
 // restart opens a new stream at off and drops the buffer.
@@ -146,7 +169,7 @@ func (r *reader) Close() error {
 	r.closed = true
 	r.reset()
 	if r.onClose != nil {
-		r.onClose(r.served)
+		r.onClose(r.served, r.firstErr)
 	}
 	return nil
 }

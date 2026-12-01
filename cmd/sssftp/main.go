@@ -44,6 +44,7 @@ type options struct {
 	maxUserConns   int
 	idleTimeout    time.Duration
 	shutdownWait   time.Duration
+	otel           bool
 	proxyProtocol  bool
 	proxyTrusted   []string
 	authFailures   int
@@ -66,6 +67,7 @@ func parseOptions(args []string) (*options, error) {
 	fl.IntVar(&o.maxConns, "max-connections", 0, "connections served at once; 0 means no limit")
 	fl.IntVar(&o.maxUserConns, "max-connections-per-user", 0, "connections one user may have at once; 0 means no limit")
 	fl.DurationVar(&o.idleTimeout, "idle-timeout", 10*time.Minute, "close a connection with no SFTP request for this long; 0 disables")
+	fl.BoolVar(&o.otel, "otel", false, "report metrics and traces with OpenTelemetry over OTLP/HTTP, configured by the OTEL_* environment variables")
 	var proxyTrusted string
 	fl.BoolVar(&o.proxyProtocol, "proxy-protocol", false, "read the client address from a PROXY protocol header, for use behind a load balancer; needs -proxy-protocol-trusted")
 	fl.StringVar(&proxyTrusted, "proxy-protocol-trusted", "", "comma-separated networks (CIDR) or addresses of the load balancers: connections from them must begin with a PROXY protocol header, and no header is believed from anywhere else")
@@ -164,6 +166,22 @@ func run(ctx context.Context, args []string) error {
 		srv.PublicKeyAuthenticator = auth
 	}
 
+	if o.otel {
+		stopTelemetry, err := setupTelemetry(ctx, srv)
+		if err != nil {
+			return fmt.Errorf("failed to set up OpenTelemetry: %w", err)
+		}
+		// After the server has stopped, so that the last operations are
+		// exported too.
+		defer func() {
+			flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := stopTelemetry(flushCtx); err != nil {
+				logger.Warn("failed to export the last metrics and traces", "error", err)
+			}
+		}()
+	}
+
 	l, err := net.Listen("tcp", o.listen)
 	if err != nil {
 		return err
@@ -180,6 +198,7 @@ func run(ctx context.Context, args []string) error {
 		"access_key_login", o.accessKeyLogin,
 		"public_key_login", o.users != "",
 		"proxy_protocol", o.proxyProtocol,
+		"otel", o.otel,
 	)
 	// ctx is done on the first SIGTERM or SIGINT. The server then stops
 	// accepting connections and lets transfers in progress finish.

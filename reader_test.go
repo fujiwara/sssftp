@@ -3,12 +3,14 @@ package sssftp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/pkg/sftp"
 )
 
 // fakeGetObjectAPI serves ranged reads of one object and counts requests.
@@ -107,6 +109,33 @@ func TestReaderEOF(t *testing.T) {
 	}
 	if n, err := r.ReadAt(buf, 100); n != 0 || err != io.EOF {
 		t.Errorf("ReadAt(100) = %d, %v, want 0, EOF", n, err)
+	}
+}
+
+// A download whose connection ends before the file is closed is reported
+// as interrupted, and an earlier error of a read is kept.
+func TestReaderTransferError(t *testing.T) {
+	api := &fakeGetObjectAPI{data: randomBytes(t, 1000)}
+	var closeErr error
+	r := newReader(t.Context(), api, "bucket", "key", 1000, func(_ int64, err error) { closeErr = err })
+	if _, err := r.ReadAt(make([]byte, 100), 0); err != nil {
+		t.Fatal(err)
+	}
+	r.TransferError(io.ErrUnexpectedEOF)
+	r.Close()
+	if !errors.Is(closeErr, sftp.ErrSSHFxConnectionLost) {
+		t.Errorf("the download ended with %v, want connection lost", closeErr)
+	}
+
+	readErr := errors.New("read failed")
+	r = newReader(t.Context(), api, "bucket", "key", 1000, func(_ int64, err error) { closeErr = err })
+	r.mu.Lock()
+	r.failed(readErr)
+	r.mu.Unlock()
+	r.TransferError(io.ErrUnexpectedEOF)
+	r.Close()
+	if closeErr != readErr {
+		t.Errorf("the download ended with %v, want the first error", closeErr)
 	}
 }
 

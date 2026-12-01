@@ -40,7 +40,8 @@ type s3API interface {
 }
 
 // newS3Client builds an S3 client that acts with the credentials of sess.
-func newS3Client(sess *Session) *s3.Client {
+// configure, if not nil, changes its options last.
+func newS3Client(sess *Session, configure func(*s3.Options)) *s3.Client {
 	region := sess.Region
 	if region == "" {
 		region = "us-east-1"
@@ -56,6 +57,9 @@ func newS3Client(sess *Session) *s3.Client {
 	}
 	if sess.Endpoint != "" {
 		opts.BaseEndpoint = aws.String(sess.Endpoint)
+	}
+	if configure != nil {
+		configure(&opts)
 	}
 	return s3.New(opts)
 }

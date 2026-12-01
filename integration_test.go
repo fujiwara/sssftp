@@ -60,6 +60,67 @@ func (r *eventRecorder) find(typ sssftp.EventType, path string) []sssftp.Event {
 	return found
 }
 
+// operationRecorder is an Observer that keeps what it is told.
+type operationRecorder struct {
+	mu         sync.Mutex
+	conns      int
+	logins     []string // "method ok" or "method failed"
+	started    int
+	operations []observedOperation
+}
+
+type observedOperation struct {
+	sssftp.Operation
+	sssftp.OperationResult
+}
+
+func (r *operationRecorder) ConnectionOpened(context.Context) func() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.conns++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.conns--
+	}
+}
+
+func (r *operationRecorder) Login(_ context.Context, method string, success bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if success {
+		r.logins = append(r.logins, method+" ok")
+	} else {
+		r.logins = append(r.logins, method+" failed")
+	}
+}
+
+type observedKey struct{}
+
+func (r *operationRecorder) OperationStarted(ctx context.Context, op *sssftp.Operation) (context.Context, func(sssftp.OperationResult)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.started++
+	return context.WithValue(ctx, observedKey{}, op.Name), func(res sssftp.OperationResult) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.operations = append(r.operations, observedOperation{*op, res})
+	}
+}
+
+// ended returns the operations of the given name and path that have ended.
+func (r *operationRecorder) ended(name, path string) []observedOperation {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var found []observedOperation
+	for _, op := range r.operations {
+		if op.Name == name && op.Path == path {
+			found = append(found, op)
+		}
+	}
+	return found
+}
+
 // testEnv is a running sssftp server in front of a test bucket.
 type testEnv struct {
 	addr      string
@@ -581,6 +642,173 @@ func eventually(t *testing.T, what string, fn func() error) {
 			t.Fatalf("%s: %v", what, err)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestObserver(t *testing.T) {
+	rec := &operationRecorder{}
+	env := setup(t, func(srv *sssftp.Server) { srv.Observer = rec })
+
+	if conn, err := env.dialSSH(env.accessKey, ssh.Password("wrong")); err == nil {
+		conn.Close()
+		t.Fatal("login with a wrong password succeeded")
+	}
+	if conn, err := env.dialSSH("alice", ssh.PublicKeys(newSigner(t), newSigner(t))); err == nil {
+		conn.Close()
+		t.Fatal("login with unknown keys succeeded")
+	}
+	keyConn, err := env.dialSSH("alice", ssh.PublicKeys(newSigner(t), env.userKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyConn.Close()
+	conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data := randomData(t, 5000)
+	file, moved := env.path("observed.bin"), env.path("observed-moved.bin")
+	putFile(t, c, file, data)
+	if got := getFile(t, c, file); !bytes.Equal(got, data) {
+		t.Fatal("data read differs from the data written")
+	}
+	if _, err := c.Stat(env.path("missing")); err == nil {
+		t.Fatal("stat of a missing file succeeded")
+	}
+	if err := c.Rename(file, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Chmod(moved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Mkdir(env.path("observed-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ReadDir(env.path("observed-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RemoveDirectory(env.path("observed-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Remove(moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Open(env.path("missing")); err == nil {
+		t.Fatal("open of a missing file succeeded")
+	}
+	c.Close()
+	conn.Close()
+
+	// Everything has ended once the connections have.
+	eventually(t, "end of the connections", func() error {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		if rec.conns != 0 {
+			return fmt.Errorf("%d connections are open", rec.conns)
+		}
+		return nil
+	})
+	rec.mu.Lock()
+	logins, started, ended := slices.Clone(rec.logins), rec.started, len(rec.operations)
+	rec.mu.Unlock()
+
+	// Each wrong password is a failure, unknown keys are one per
+	// connection, and a login is one success whatever was offered first.
+	wantLogins := []string{"password failed", "publickey failed", "publickey ok", "password ok"}
+	slices.Sort(logins)
+	slices.Sort(wantLogins)
+	if !slices.Equal(logins, wantLogins) {
+		t.Errorf("logins: %v, want %v", logins, wantLogins)
+	}
+	if started != ended {
+		t.Errorf("%d operations started and %d ended", started, ended)
+	}
+
+	one := func(name, path string) observedOperation {
+		t.Helper()
+		ops := rec.ended(name, path)
+		if len(ops) != 1 {
+			t.Fatalf("%d %s operations on %s, want 1", len(ops), name, path)
+		}
+		return ops[0]
+	}
+	if op := one(sssftp.OpWrite, file); op.Bytes != int64(len(data)) || op.Err != nil || op.User != env.accessKey {
+		t.Errorf("write: bytes=%d err=%v user=%q", op.Bytes, op.Err, op.User)
+	}
+	if op := one(sssftp.OpRead, file); op.Bytes != int64(len(data)) || op.Err != nil {
+		t.Errorf("read: bytes=%d err=%v", op.Bytes, op.Err)
+	}
+	if op := one(sssftp.OpRename, file); op.Target != moved || op.Err != nil {
+		t.Errorf("rename: target=%q err=%v", op.Target, op.Err)
+	}
+	for _, tc := range []struct{ name, path string }{
+		{sssftp.OpSetstat, moved},
+		{sssftp.OpMkdir, env.path("observed-dir")},
+		{sssftp.OpList, env.path("observed-dir")},
+		{sssftp.OpRmdir, env.path("observed-dir")},
+		{sssftp.OpRemove, moved},
+	} {
+		if op := one(tc.name, tc.path); op.Err != nil {
+			t.Errorf("%s: %v", tc.name, op.Err)
+		}
+	}
+	if op := one(sssftp.OpRead, env.path("missing")); !errors.Is(op.Err, sftp.ErrSSHFxNoSuchFile) {
+		t.Errorf("read of a missing file ended with %v, want no such file", op.Err)
+	}
+	missing := rec.ended(sssftp.OpStat, env.path("missing"))
+	if len(missing) == 0 {
+		t.Fatal("no stat operation on the missing file")
+	}
+	if !errors.Is(missing[0].Err, sftp.ErrSSHFxNoSuchFile) {
+		t.Errorf("stat of a missing file ended with %v, want no such file", missing[0].Err)
+	}
+}
+
+// A download whose connection ends before the file is closed is reported to
+// the observer as interrupted, not as a success.
+func TestObserverInterruptedDownload(t *testing.T) {
+	rec := &operationRecorder{}
+	env := setup(t, func(srv *sssftp.Server) { srv.Observer = rec })
+	path := env.path("interrupted-download.bin")
+	putFile(t, env.client(t), path, randomData(t, 100_000))
+
+	conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ReadAt(make([]byte, 1000), 0); err != nil {
+		t.Fatal(err)
+	}
+	// Drop the connection without closing the file.
+	conn.Close()
+
+	eventually(t, "end of the read operation", func() error {
+		if len(rec.ended(sssftp.OpRead, path)) == 0 {
+			return errors.New("the read has not ended")
+		}
+		return nil
+	})
+	op := rec.ended(sssftp.OpRead, path)[0]
+	if !errors.Is(op.Err, sftp.ErrSSHFxConnectionLost) {
+		t.Errorf("the interrupted download ended with %v, want connection lost", op.Err)
+	}
+	if op.Bytes != 1000 {
+		t.Errorf("the interrupted download read %d bytes, want 1000", op.Bytes)
 	}
 }
 

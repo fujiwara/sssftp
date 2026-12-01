@@ -56,6 +56,7 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | `-max-connections` | `0` | Connections served at once. `0` means no limit |
 | `-max-connections-per-user` | `0` | Connections one user may have at once. `0` means no limit |
 | `-idle-timeout` | `10m` | Close a connection with no SFTP request for this long. `0` disables |
+| `-otel` | `false` | Report metrics and traces with OpenTelemetry over OTLP/HTTP, configured by the `OTEL_*` environment variables |
 | `-proxy-protocol` | `false` | Read the client address from a PROXY protocol header (v1 or v2), for use behind a load balancer |
 | `-proxy-protocol-trusted` | | Comma-separated networks (CIDR) or addresses of the load balancers. Required with `-proxy-protocol`: connections from them must begin with a header, and no header is believed from anywhere else |
 | `-shutdown-timeout` | `30s` | On SIGTERM or SIGINT, wait this long for transfers in progress before closing their connections |
@@ -123,7 +124,7 @@ func main() {
 }
 ```
 
-`Server.EventHook` receives login and file operation events, for audit logs.
+`Server.EventHook` receives login and file operation events, for audit logs. `Server.Observer` is told of connections, logins and operations as they happen; the `otelsftp` package turns that into OpenTelemetry metrics and traces. See [docs/design/observability.md](docs/design/observability.md).
 
 ## Design
 
