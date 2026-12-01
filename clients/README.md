@@ -92,8 +92,10 @@ In the environment are `HOST`, `PORT`, `BUCKET`, `ACCESS_KEY`,
 key as a known_hosts file), `HOST_FINGERPRINT` (the same as
 `SHA256:<base64>`), `SSH_OPTS` (options for OpenSSH programs: the key,
 the known_hosts file, nothing of the caller's configuration), `LIB`,
-`TOOLS` (where `setup` keeps a downloaded client) and `STATE_DIR` (a
-directory for the client's own configuration).
+`TOOLS` (where `setup` keeps a downloaded client), `STATE_DIR` (a
+directory for the client's own configuration) and `GATEWAY_LOG` (the log
+of the gateway, which `write-events` and `wait-write-event` read to wait
+for the end of an upload that a client does not wait for itself).
 
 ## Adding a client
 

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# wait-write-event KEY COUNT: waits, for up to 60 seconds, until the gateway
+# has ended more uploads of KEY than COUNT, which write-events printed
+# before the upload began. For a client that returns before the file is
+# closed on the gateway: only then is it decided what the upload stored.
+set -euo pipefail
+for _ in $(seq 1 300); do
+    [ "$(write-events "$1")" -le "$2" ] || exit 0
+    sleep 0.2
+done
+echo "$1: the gateway did not end an upload within 60 seconds" >&2
+exit 1

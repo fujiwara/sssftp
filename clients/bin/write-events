@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# write-events KEY: prints how many uploads of KEY the gateway has ended so
+# far, whether they were stored or not. See wait-write-event.
+set -euo pipefail
+jq -cR --arg p "/$BUCKET/$1" 'fromjson? | select(.event == "write" and .path == $p)' "$GATEWAY_LOG" | wc -l

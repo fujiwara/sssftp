@@ -174,6 +174,8 @@ run_client() {
     trap cleanup EXIT
 
     local log=$dir/sssftp.log
+    # for the helpers that wait for what the gateway has done
+    export GATEWAY_LOG=$log
     # -debug logs every SFTP request, which the report counts
     "$WORK/sssftp" -listen "127.0.0.1:$PORT" -host-key "$WORK/keys/host_key" \
         -endpoint "$BACKEND_ENDPOINT" -users "$WORK/users.json" -debug -log-format json 2> "$log" &

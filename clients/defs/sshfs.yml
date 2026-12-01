@@ -23,6 +23,7 @@ verbs:
   mkdir:    mkdir "$MNT/$PREFIX"
   rmdir:    rmdir "$MNT/$PREFIX"
   # what a program that resumes does on a filesystem: write what the file
-  # lacks at its end, without truncating it
-  resume:   size=$(stat -c %s "$MNT/$KEY") && dd if="$FILE" of="$MNT/$KEY" bs="$size" skip=1 seek=1 conv=notrunc status=none
+  # lacks at its end, without truncating it. The object is there before
+  # and after, so what is waited for is the gateway ending the upload.
+  resume:   before=$(write-events "$KEY") && size=$(stat -c %s "$MNT/$KEY") && dd if="$FILE" of="$MNT/$KEY" bs="$size" skip=1 seek=1 conv=notrunc status=none && wait-write-event "$KEY" "$before"
   put_tree: cp -r "$DIR" "$MNT/$PREFIX" && (cd "$DIR" && find . -type f | sed 's|^\./||' | while read -r f; do wait-object "$PREFIX/$f"; done)
