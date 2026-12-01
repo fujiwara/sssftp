@@ -182,17 +182,24 @@ func (h *handler) stat(ctx context.Context, loc location) (*fileInfo, error) {
 	if err == nil {
 		return &fileInfo{name: name, size: aws.ToInt64(head.ContentLength), modTime: aws.ToTime(head.LastModified)}, nil
 	}
-	if !isNotFound(err) {
-		return nil, sftpError(err)
+	// Not there as a file, or not allowed to be asked about as one: a user
+	// who may list "dir/" and read "dir/*" may still be denied the HEAD
+	// of the key "dir" itself. Either way it can be a directory.
+	headErr := err
+	if !isNotFound(headErr) && !isForbidden(headErr) {
+		return nil, sftpError(headErr)
 	}
 	dir, err := h.isDir(ctx, loc)
-	if err != nil {
+	switch {
+	case err == nil && dir:
+		return dirInfo(name, time.Time{}), nil
+	case isForbidden(headErr):
+		// not a directory the user can see, so the answer is the denial
+		return nil, sftpError(headErr)
+	case err != nil:
 		return nil, sftpError(err)
 	}
-	if !dir {
-		return nil, sftp.ErrSSHFxNoSuchFile
-	}
-	return dirInfo(name, time.Time{}), nil
+	return nil, sftp.ErrSSHFxNoSuchFile
 }
 
 // checkHome reports what is wrong with the home directory, or nil: it does

@@ -538,7 +538,13 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	if !s.DisableHomeDirectoryCheck {
 		// In the background: the login is not held up, and not refused.
 		homeChecked := make(chan struct{})
-		defer func() { <-homeChecked }()
+		// When the connection ends, the check is not waited out: its
+		// request to S3 is canceled first, so that a slow answer does not
+		// hold the connection's slots.
+		defer func() {
+			cancel()
+			<-homeChecked
+		}()
 		go func() {
 			defer close(homeChecked)
 			checkCtx, cancel := context.WithTimeout(ctx, homeCheckTimeout)
