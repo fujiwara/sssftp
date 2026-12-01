@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # wait-uploads-ended KEY: waits, for up to 60 seconds, until the gateway has
 # ended every upload of KEY that it has begun: as many "write" events as
-# files opened for writing. For a client that returns before the file is
-# closed on the gateway (sshfs): only then is it decided what the upload
-# stored. It returns at once if no upload of KEY was begun.
+# "upload begun" lines in its log. For a client that returns before the
+# file is closed on the gateway (sshfs): only then is it decided what the
+# upload stored. It returns at once if no upload of KEY was begun, which is
+# also the case when the gateway refused to open the file.
 set -euo pipefail
 path=/$BUCKET/$1
 count() {
     jq -cR --arg p "$path" "fromjson? | select(.path == \$p) | select($1)" "$GATEWAY_LOG" | wc -l
 }
 for _ in $(seq 1 300); do
-    [ "$(count '.event == "write"')" -lt "$(count '.msg == "sftp request" and .method == "Put"')" ] || exit 0
+    [ "$(count '.event == "write"')" -lt "$(count '.msg == "upload begun"')" ] || exit 0
     sleep 0.2
 done
 echo "$1: the gateway did not end an upload within 60 seconds" >&2
