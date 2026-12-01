@@ -29,6 +29,10 @@ type Server struct {
 	// PasswordAuthenticator enables password authentication when set.
 	PasswordAuthenticator PasswordAuthenticator
 
+	// AuthLimiter limits authentication attempts when set.
+	// See MemoryAuthLimiter.
+	AuthLimiter AuthLimiter
+
 	// EventHook receives login and file operation events.
 	// If nil, events are written to Logger.
 	EventHook EventHook
@@ -43,6 +47,10 @@ type Server struct {
 	// is used.
 	ReorderBufferSize int
 }
+
+// errAuthLimited refuses an authentication attempt because of the
+// AuthLimiter. It is not a failure to report back to the limiter.
+var errAuthLimited = errors.New("too many failed authentication attempts")
 
 // sessionKey is the key of the Session in ssh.Permissions.ExtraData.
 type sessionKey struct{}
@@ -85,12 +93,6 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 	}
 	cfg := &ssh.ServerConfig{
 		ServerVersion: "SSH-2.0-sssftp",
-		AuthLogCallback: func(conn ssh.ConnMetadata, method string, err error) {
-			if err != nil && method != "none" {
-				s.logger().InfoContext(ctx, "authentication attempt failed",
-					"user", conn.User(), "remote_addr", conn.RemoteAddr().String(), "method", method)
-			}
-		},
 	}
 	for _, key := range s.HostKeys {
 		cfg.AddHostKey(key)
@@ -115,7 +117,13 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 	}
 	if auth := s.PasswordAuthenticator; auth != nil {
 		cfg.PasswordCallback = func(conn ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-			sess, err := auth.AuthenticatePassword(ctx, &AuthRequest{User: conn.User(), RemoteAddr: conn.RemoteAddr()}, string(password))
+			req := &AuthRequest{User: conn.User(), RemoteAddr: conn.RemoteAddr()}
+			// Each password attempt may cost a call to the storage
+			// service, so the limit is asked again for each.
+			if s.AuthLimiter != nil && !s.AuthLimiter.Allow(ctx, req) {
+				return nil, errAuthLimited
+			}
+			sess, err := auth.AuthenticatePassword(ctx, req, string(password))
 			if err != nil {
 				return nil, err
 			}
@@ -162,18 +170,60 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 	defer stop()
 
 	logger := s.logger().With("remote_addr", nc.RemoteAddr().String())
-	conn, chans, reqs, err := ssh.NewServerConn(nc, cfg)
+	limiter := s.AuthLimiter
+	if limiter != nil && !limiter.Allow(ctx, &AuthRequest{RemoteAddr: nc.RemoteAddr()}) {
+		logger.InfoContext(ctx, "connection refused by the authentication limit")
+		nc.Close()
+		return
+	}
+
+	// What authentication on this connection came to, for the limiter.
+	// The callback is called by the handshake below, on this goroutine's
+	// behalf, before NewServerConn returns.
+	var user string
+	var publicKeyTried bool
+	connCfg := *cfg
+	if lookup := cfg.PublicKeyCallback; lookup != nil {
+		// Not every failure reaches AuthLogCallback: the handshake ends at
+		// once on a signature that does not verify. So note the attempt
+		// here, where every offered key passes.
+		connCfg.PublicKeyCallback = func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			publicKeyTried = true
+			user = meta.User()
+			return lookup(meta, key)
+		}
+	}
+	connCfg.AuthLogCallback = func(meta ssh.ConnMetadata, method string, err error) {
+		user = meta.User()
+		if err == nil || method == "none" || errors.Is(err, errAuthLimited) {
+			return
+		}
+		logger.InfoContext(ctx, "authentication attempt failed", "user", meta.User(), "method", method)
+		if method == "password" && limiter != nil {
+			limiter.Record(ctx, &AuthRequest{User: meta.User(), RemoteAddr: nc.RemoteAddr()}, false)
+		}
+	}
+	conn, chans, reqs, err := ssh.NewServerConn(nc, &connCfg)
 	if err != nil {
 		logger.DebugContext(ctx, "ssh handshake failed", "error", err)
+		// A client may offer several keys before the right one, so
+		// public key attempts count as one failure, and only when the
+		// connection ends without a login.
+		if limiter != nil && publicKeyTried {
+			limiter.Record(ctx, &AuthRequest{User: user, RemoteAddr: nc.RemoteAddr()}, false)
+		}
 		return
 	}
 	defer conn.Close()
+	if limiter != nil {
+		limiter.Record(ctx, &AuthRequest{User: conn.User(), RemoteAddr: nc.RemoteAddr()}, true)
+	}
 	sess, ok := conn.Permissions.ExtraData[sessionKey{}].(*Session)
 	if !ok {
 		logger.ErrorContext(ctx, "no session after authentication")
 		return
 	}
-	user := sess.User
+	user = sess.User
 	if user == "" {
 		user = conn.User()
 	}
