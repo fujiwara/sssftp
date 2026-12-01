@@ -50,7 +50,8 @@ waits for the object after each write through sshfs.
 ## Old clients
 
 The gateway does not offer the SHA-1 algorithms `diffie-hellman-group14-sha1`
-(key exchange), `hmac-sha1-96` (MAC) and `ssh-rsa` (public key signature).
+(key exchange), `hmac-sha1-96` (MAC) and `ssh-rsa` (signature, of a user's
+key or of an RSA host key).
 Every client above connects without them. A client that has nothing newer,
 which means a very old one, fails to connect, usually with a message that
 no matching algorithm was found. A

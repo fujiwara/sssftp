@@ -24,12 +24,13 @@ The gateway offers what `golang.org/x/crypto/ssh` supports and does not list as 
 | Key exchange | `diffie-hellman-group14-sha1` | offered |
 | MAC | `hmac-sha1-96` | offered |
 | Public key signature | `ssh-rsa` (RSA with SHA-1) | accepted |
+| Host key signature | `ssh-rsa`, for an RSA host key | offered |
 
 RSA keys keep working, with the SHA-2 signatures (`rsa-sha2-256`, `rsa-sha2-512`) that clients have used for years. Every client of the [compatibility run](../clients.md) connects with the defaults.
 
-`Server.KeyExchanges`, `Ciphers`, `MACs` and `PublicKeyAuthAlgorithms` replace a list for a deployment that must serve an old client. A name the library does not know is an error at start, since the library would drop it silently. The reference server has `-legacy-algorithms`, which adds the three above.
+`Server.KeyExchanges`, `Ciphers`, `MACs`, `HostKeyAlgorithms` and `PublicKeyAuthAlgorithms` replace a list for a deployment that must serve an old client. A name the library does not know is an error at start, since the library would drop it silently. The reference server has `-legacy-algorithms`, which adds the algorithms above.
 
-Host key algorithms follow from the host keys the embedding program supplies. An RSA host key is offered with SHA-2 signatures; to restrict it further, wrap the signer with `ssh.NewSignerWithAlgorithms`. The reference server generates an Ed25519 key.
+Host keys are the embedding program's, and each signs with those of its algorithms that are in `HostKeyAlgorithms`. That list is separate from `PublicKeyAuthAlgorithms`, which is about the keys of users only. The library would sign with `ssh-rsa` as well for an RSA host key, so by default an RSA host key signs with SHA-2 only. A host key left without any allowed algorithm is an error at start. The reference server generates an Ed25519 key, and with an RSA key given to it signs with SHA-2 only unless `-legacy-algorithms` is set.
 
 The library implements the strict key exchange extension against the Terrapin attack and uses it with clients that support it.
 

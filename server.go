@@ -24,6 +24,10 @@ import (
 type Server struct {
 	// HostKeys are the SSH host keys. Instances behind one load balancer
 	// must share them.
+	//
+	// An RSA key signs with SHA-2 only (rsa-sha2-256, rsa-sha2-512), not
+	// with the SHA-1 signature ssh-rsa, unless HostKeyAlgorithms says
+	// otherwise.
 	HostKeys []ssh.Signer
 
 	// PublicKeyAuthenticator enables public key authentication when set.
@@ -69,17 +73,23 @@ type Server struct {
 	// Logger is used for diagnostics. If nil, slog.Default() is used.
 	Logger *slog.Logger
 
-	// KeyExchanges, Ciphers, MACs and PublicKeyAuthAlgorithms are the
-	// algorithms offered to clients, in order of preference. Each
+	// KeyExchanges, Ciphers, MACs, HostKeyAlgorithms and
+	// PublicKeyAuthAlgorithms are the algorithms offered to clients. Each
 	// defaults, when empty, to what the SSH library supports and does not
 	// list as insecure (ssh.SupportedAlgorithms). That leaves out a few
 	// SHA-1 algorithms the library would offer by default; a deployment
 	// with clients that need one can name it here (see
 	// ssh.InsecureAlgorithms). Serve fails on a name the library does not
 	// know.
+	//
+	// HostKeyAlgorithms is about the signatures of the server's host
+	// keys: each key in HostKeys signs with those of its algorithms that
+	// are in the list. PublicKeyAuthAlgorithms is about the signatures of
+	// users' keys.
 	KeyExchanges            []string
 	Ciphers                 []string
 	MACs                    []string
+	HostKeyAlgorithms       []string
 	PublicKeyAuthAlgorithms []string
 	// MaxAuthTries is the number of authentication attempts allowed on
 	// one connection. If zero, the default of the SSH library is used,
@@ -113,6 +123,9 @@ const DefaultMaxSessions = 10
 // library itself would drop without a word.
 func (s *Server) algorithms() (ssh.Algorithms, error) {
 	secure, insecure := ssh.SupportedAlgorithms(), ssh.InsecureAlgorithms()
+	// An alias of curve25519-sha256 that the library knows and adds by
+	// itself, but lists nowhere.
+	secure.KeyExchanges = append(secure.KeyExchanges, "curve25519-sha256@libssh.org")
 	choose := func(kind string, chosen, secure, insecure []string) ([]string, error) {
 		if len(chosen) == 0 {
 			return secure, nil
@@ -135,10 +148,39 @@ func (s *Server) algorithms() (ssh.Algorithms, error) {
 	if a.MACs, err = choose("MAC", s.MACs, secure.MACs, insecure.MACs); err != nil {
 		return a, err
 	}
+	if a.HostKeys, err = choose("host key", s.HostKeyAlgorithms, secure.HostKeys, insecure.HostKeys); err != nil {
+		return a, err
+	}
 	if a.PublicKeyAuths, err = choose("public key authentication", s.PublicKeyAuthAlgorithms, secure.PublicKeyAuths, insecure.PublicKeyAuths); err != nil {
 		return a, err
 	}
 	return a, nil
+}
+
+// restrictHostKey returns key limited to the signature algorithms in
+// allowed. The library would sign with every algorithm a key can do, which
+// for an RSA key includes ssh-rsa, a SHA-1 signature.
+func restrictHostKey(key ssh.Signer, allowed []string) (ssh.Signer, error) {
+	signer, ok := key.(ssh.MultiAlgorithmSigner)
+	if !ok {
+		// a signer that does not say what it can do signs with the one
+		// algorithm of its key type
+		if !slices.Contains(allowed, key.PublicKey().Type()) {
+			return nil, fmt.Errorf("sssftp: the host key of type %s has no allowed signature algorithm", key.PublicKey().Type())
+		}
+		return key, nil
+	}
+	all := signer.Algorithms()
+	algorithms := slices.DeleteFunc(slices.Clone(all), func(name string) bool {
+		return !slices.Contains(allowed, name)
+	})
+	switch len(algorithms) {
+	case len(all):
+		return key, nil
+	case 0:
+		return nil, fmt.Errorf("sssftp: the host key of type %s has no allowed signature algorithm", key.PublicKey().Type())
+	}
+	return ssh.NewSignerWithAlgorithms(signer, algorithms)
 }
 
 // errAuthLimited refuses an authentication attempt because of the
@@ -207,6 +249,10 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 		ServerVersion: "SSH-2.0-sssftp",
 	}
 	for _, key := range s.HostKeys {
+		key, err := restrictHostKey(key, algorithms.HostKeys)
+		if err != nil {
+			return nil, err
+		}
 		cfg.AddHostKey(key)
 	}
 	if auth := s.PublicKeyAuthenticator; auth != nil {

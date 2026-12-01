@@ -169,6 +169,19 @@ func TestAlgorithms(t *testing.T) {
 		})
 	}
 
+	t.Run("the alias of curve25519-sha256", func(t *testing.T) {
+		b := startBareServer(t, func(srv *sssftp.Server) {
+			srv.KeyExchanges = []string{"curve25519-sha256@libssh.org"}
+		})
+		cfg := passwordConfig("right")
+		cfg.KeyExchanges = []string{"curve25519-sha256@libssh.org"}
+		conn, err := b.dial(cfg)
+		if err != nil {
+			t.Fatalf("a server and a client that name only the alias: %v", err)
+		}
+		conn.Close()
+	})
+
 	t.Run("a modern client", func(t *testing.T) {
 		b := startBareServer(t, nil)
 		conn, err := b.dial(passwordConfig("right"))
@@ -185,11 +198,79 @@ func TestAlgorithms(t *testing.T) {
 	})
 }
 
+// An RSA host key signs with SHA-2 only, unless the server is told to offer
+// the SHA-1 signature too.
+func TestRSAHostKeySignatures(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// dial connects with a client that accepts only the given host key
+	// algorithm.
+	dial := func(t *testing.T, configure func(*sssftp.Server), algorithm string) error {
+		b := startBareServer(t, func(srv *sssftp.Server) {
+			srv.HostKeys = []ssh.Signer{hostKey}
+			if configure != nil {
+				configure(srv)
+			}
+		})
+		conn, err := ssh.Dial("tcp", b.addr, &ssh.ClientConfig{
+			User:              "someone",
+			Auth:              []ssh.AuthMethod{ssh.Password("right")},
+			HostKeyCallback:   ssh.FixedHostKey(hostKey.PublicKey()),
+			HostKeyAlgorithms: []string{algorithm},
+			Timeout:           10 * time.Second,
+		})
+		if err == nil {
+			conn.Close()
+		}
+		return err
+	}
+	if err := dial(t, nil, ssh.KeyAlgoRSASHA256); err != nil {
+		t.Errorf("a client that accepts rsa-sha2-256: %v", err)
+	}
+	if err := dial(t, nil, ssh.KeyAlgoRSASHA512); err != nil {
+		t.Errorf("a client that accepts rsa-sha2-512: %v", err)
+	}
+	if err := dial(t, nil, ssh.KeyAlgoRSA); err == nil {
+		t.Error("a client that accepts only ssh-rsa connected: the host key signed with SHA-1")
+	}
+	allowSHA1 := func(srv *sssftp.Server) {
+		srv.HostKeyAlgorithms = append(ssh.SupportedAlgorithms().HostKeys, ssh.KeyAlgoRSA)
+	}
+	if err := dial(t, allowSHA1, ssh.KeyAlgoRSA); err != nil {
+		t.Errorf("a client that accepts only ssh-rsa, with a server that offers it: %v", err)
+	}
+}
+
+// A host key that can sign with none of the allowed algorithms is an error
+// at start, not a server no client can connect to.
+func TestHostKeyWithoutAllowedAlgorithm(t *testing.T) {
+	srv := &sssftp.Server{
+		HostKeys:              []ssh.Signer{newSigner(t)}, // Ed25519
+		PasswordAuthenticator: &countingAuthenticator{},
+		HostKeyAlgorithms:     []string{ssh.KeyAlgoRSASHA256},
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := srv.Serve(t.Context(), l); err == nil || !strings.Contains(err.Error(), "host key") {
+		t.Errorf("Serve returned %v, want an error about the host key", err)
+	}
+}
+
 func TestUnknownAlgorithm(t *testing.T) {
 	for _, configure := range []func(*sssftp.Server){
 		func(srv *sssftp.Server) { srv.KeyExchanges = []string{"curve25519-sha256", "no-such-kex"} },
 		func(srv *sssftp.Server) { srv.Ciphers = []string{"no-such-cipher"} },
 		func(srv *sssftp.Server) { srv.MACs = []string{"no-such-mac"} },
+		func(srv *sssftp.Server) { srv.HostKeyAlgorithms = []string{"no-such-host-key-algorithm"} },
 		func(srv *sssftp.Server) { srv.PublicKeyAuthAlgorithms = []string{"no-such-signature"} },
 	} {
 		srv := &sssftp.Server{
