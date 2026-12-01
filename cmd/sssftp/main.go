@@ -37,6 +37,7 @@ type options struct {
 	accessKeyLogin bool
 	users          string
 	debug          bool
+	logFormat      string
 	version        bool
 }
 
@@ -50,10 +51,14 @@ func parseOptions(args []string) (*options, error) {
 	fl.BoolVar(&o.pathStyle, "path-style", true, "use path-style S3 addressing for access key login")
 	fl.BoolVar(&o.accessKeyLogin, "access-key-login", true, "accept an S3 access key ID and secret access key as user name and password")
 	fl.StringVar(&o.users, "users", "", "path to a JSON file of users for public key authentication")
-	fl.BoolVar(&o.debug, "debug", false, "enable debug logging")
+	fl.BoolVar(&o.debug, "debug", false, "enable debug logging, including every SFTP request")
+	fl.StringVar(&o.logFormat, "log-format", "text", "log format: text or json")
 	fl.BoolVar(&o.version, "version", false, "show version")
 	if err := fl.Parse(args); err != nil {
 		return nil, err
+	}
+	if o.logFormat != "text" && o.logFormat != "json" {
+		return nil, fmt.Errorf("invalid -log-format %q: must be text or json", o.logFormat)
 	}
 	if !o.accessKeyLogin && o.users == "" {
 		return nil, errors.New("no authentication method: set -users or enable -access-key-login")
@@ -77,7 +82,11 @@ func run(ctx context.Context, args []string) error {
 	if o.debug {
 		level = slog.LevelDebug
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	var logHandler slog.Handler = slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})
+	if o.logFormat == "json" {
+		logHandler = slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level})
+	}
+	logger := slog.New(logHandler)
 
 	hostKey, err := loadHostKey(o.hostKey, logger)
 	if err != nil {

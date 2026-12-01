@@ -354,6 +354,41 @@ func TestLogin(t *testing.T) {
 			t.Error("login as an unknown user succeeded")
 		}
 	})
+	t.Run("exit status", func(t *testing.T) {
+		// scp runs ssh as a subprocess and fails without an exit status.
+		conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		ch, reqs, err := conn.OpenChannel("session", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ch.Close()
+		ok, err := ch.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"}))
+		if err != nil || !ok {
+			t.Fatalf("the sftp subsystem was not started: ok=%v err=%v", ok, err)
+		}
+		// End the session as a client that is done does.
+		if err := ch.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		for req := range reqs {
+			if req.Type != "exit-status" {
+				continue
+			}
+			var msg struct{ Status uint32 }
+			if err := ssh.Unmarshal(req.Payload, &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Status != 0 {
+				t.Errorf("exit status is %d, want 0", msg.Status)
+			}
+			return
+		}
+		t.Error("the sftp session ended without an exit status")
+	})
 	t.Run("only sftp is served", func(t *testing.T) {
 		conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
 		if err != nil {

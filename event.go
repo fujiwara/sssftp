@@ -28,6 +28,9 @@ type Event struct {
 	Type       EventType
 	User       string
 	RemoteAddr net.Addr
+	// ClientVersion is the SSH version string of the client, such as
+	// "SSH-2.0-OpenSSH_9.6". It is set on login events.
+	ClientVersion string
 	// Path is the SFTP path the operation applied to.
 	Path string
 	// Target is the destination path of a rename.
@@ -56,6 +59,9 @@ func (h logEventHook) HandleEvent(ctx context.Context, ev *Event) {
 	}
 	if ev.RemoteAddr != nil {
 		attrs = append(attrs, slog.String("remote_addr", ev.RemoteAddr.String()))
+	}
+	if ev.ClientVersion != "" {
+		attrs = append(attrs, slog.String("client_version", ev.ClientVersion))
 	}
 	if ev.Path != "" {
 		attrs = append(attrs, slog.String("path", ev.Path))

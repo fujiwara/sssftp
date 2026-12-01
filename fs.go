@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"path"
@@ -27,6 +28,20 @@ type handler struct {
 	resolver pathResolver
 	upload   uploadConfig
 	emit     func(ev *Event)
+	logger   *slog.Logger
+}
+
+// logRequest records an SFTP request at debug level. It shows which
+// requests a client sends, which differs a lot between clients.
+func (h *handler) logRequest(req *sftp.Request) {
+	if !h.logger.Enabled(h.ctx, slog.LevelDebug) {
+		return
+	}
+	attrs := []slog.Attr{slog.String("method", req.Method), slog.String("path", req.Filepath)}
+	if req.Target != "" {
+		attrs = append(attrs, slog.String("target", req.Target))
+	}
+	h.logger.LogAttrs(h.ctx, slog.LevelDebug, "sftp request", attrs...)
 }
 
 var (
@@ -104,6 +119,7 @@ func (h *handler) stat(ctx context.Context, loc location) (*fileInfo, error) {
 
 // Fileread implements sftp.FileReader.
 func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
+	h.logRequest(req)
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
@@ -122,6 +138,7 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 // A file opened for writing always replaces the whole object. Files opened
 // for both reading and writing are accepted, but can only be written.
 func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
+	h.logRequest(req)
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
@@ -143,6 +160,7 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 
 // Filecmd implements sftp.FileCmder.
 func (h *handler) Filecmd(req *sftp.Request) error {
+	h.logRequest(req)
 	ctx := req.Context()
 	switch req.Method {
 	case "Setstat":
@@ -167,6 +185,7 @@ func (h *handler) Filecmd(req *sftp.Request) error {
 
 // PosixRename implements sftp.PosixRenameFileCmder.
 func (h *handler) PosixRename(req *sftp.Request) error {
+	h.logRequest(req)
 	return h.rename(req.Context(), req, true)
 }
 
@@ -311,6 +330,7 @@ func (h *handler) rmdir(ctx context.Context, req *sftp.Request) (err error) {
 
 // Filelist implements sftp.FileLister.
 func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
+	h.logRequest(req)
 	loc, err := h.resolver.Resolve(req.Filepath)
 	if err != nil {
 		return nil, err

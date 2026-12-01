@@ -186,7 +186,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 		// events of a connection are emitted.
 		hook.HandleEvent(context.WithoutCancel(ctx), ev)
 	}
-	emit(&Event{Type: EventLogin})
+	emit(&Event{Type: EventLogin, ClientVersion: string(conn.ClientVersion())})
 	defer emit(&Event{Type: EventLogout})
 
 	h := &handler{
@@ -195,6 +195,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 		resolver: pathStyleResolver{},
 		upload:   s.uploadConfig(),
 		emit:     emit,
+		logger:   logger.With("user", user),
 	}
 	home := cleanPath(sess.HomeDirectory)
 
@@ -230,9 +231,15 @@ func (s *Server) serveSession(ctx context.Context, logger *slog.Logger, ch ssh.C
 		}
 		go ssh.DiscardRequests(reqs)
 		srv := sftp.NewRequestServer(ch, h.handlers(), sftp.WithStartDirectory(home))
+		status := uint32(0)
 		if err := srv.Serve(); err != nil && !errors.Is(err, io.EOF) {
 			logger.DebugContext(ctx, "sftp session ended", "error", err)
+			status = 1
 		}
+		// Clients that run ssh as a subprocess take a session that ends
+		// without an exit status as a failure: scp then exits with 1 after
+		// a transfer that succeeded.
+		ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 		srv.Close()
 		return
 	}
