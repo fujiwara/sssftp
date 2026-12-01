@@ -133,10 +133,12 @@ func (h *handler) handlers() sftp.Handlers {
 var errTooManyUploads = fmt.Errorf("too many uploads in progress on the server: %w", errors.Join(sftp.ErrSSHFxFailure, ErrLimitExceeded))
 
 // refused logs that an open was refused because of a limit, which an
-// operator wants to know of, and returns err.
-func (h *handler) refused(req *sftp.Request, err error) error {
+// operator wants to know of, and returns err. The open of a file has an
+// event that says so, and is logged at debug level; that of a directory
+// has none, and is logged as a warning.
+func (h *handler) refused(req *sftp.Request, err error, level slog.Level) error {
 	if errors.Is(err, ErrLimitExceeded) {
-		h.logger.LogAttrs(h.ctx, slog.LevelWarn, "open refused", slog.String("path", req.Filepath), slog.String("error", err.Error()))
+		h.logger.LogAttrs(h.ctx, level, "open refused", slog.String("path", req.Filepath), slog.String("error", err.Error()))
 	}
 	return err
 }
@@ -276,7 +278,7 @@ func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(erro
 	// limit costs nothing there.
 	closed, err := h.conn.fileOpened()
 	if err != nil {
-		return nil, h.refused(req, err)
+		return nil, h.refused(req, err, slog.LevelDebug)
 	}
 	head, err := h.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &loc.Bucket, Key: &loc.Key})
 	if err != nil {
@@ -327,14 +329,14 @@ func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(err
 	// an open past a limit costs nothing there.
 	closed, err := h.conn.fileOpened()
 	if err != nil {
-		return nil, h.refused(req, err)
+		return nil, h.refused(req, err, slog.LevelDebug)
 	}
 	releaseUpload := func() {}
 	if h.acquireUpload != nil {
 		release, err := h.acquireUpload()
 		if err != nil {
 			closed()
-			return nil, h.refused(req, err)
+			return nil, h.refused(req, err, slog.LevelDebug)
 		}
 		releaseUpload = release
 	}
@@ -611,7 +613,7 @@ func (h *handler) openList(ctx context.Context, req *sftp.Request, closed func(e
 	// limit costs nothing there.
 	handleClosed, err := h.conn.fileOpened()
 	if err != nil {
-		return nil, h.refused(req, err)
+		return nil, h.refused(req, err, slog.LevelWarn)
 	}
 	l, err := h.list(ctx, loc)
 	if err != nil {
