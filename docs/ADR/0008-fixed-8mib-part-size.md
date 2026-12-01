@@ -1,6 +1,6 @@
 # 0008: Fixed 8 MiB part size
 
-- Status: Accepted
+- Status: Superseded by [0026](0026-part-size-decided-by-the-embedding-program.md)
 - Date: 2026-12-01
 
 ## Context

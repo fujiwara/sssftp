@@ -17,14 +17,15 @@ import (
 )
 
 const (
-	// DefaultPartSize is the size of a multipart upload part.
+	// DefaultPartSize is the size of each part of a multipart upload,
+	// unless the Server has a PartSize of its own.
 	DefaultPartSize = 8 * 1024 * 1024
 	// DefaultUploadConcurrency is the number of parts of one file uploaded in parallel.
 	DefaultUploadConcurrency = 2
 	// DefaultReorderBufferSize is the amount of out-of-order data held per file.
 	DefaultReorderBufferSize = 16 * 1024 * 1024
 
-	maxParts     = 10000
+	maxParts     = MaxParts
 	abortTimeout = 30 * time.Second
 )
 
@@ -38,7 +39,10 @@ var (
 )
 
 type uploadConfig struct {
+	// partSize is the size of every part. partSizer, if set, decides the
+	// size of each part instead.
 	partSize     int
+	partSizer    func(partNumber int) (int, error)
 	concurrency  int
 	reorderLimit int
 }
@@ -67,6 +71,7 @@ type uploader struct {
 	mu           sync.Mutex
 	pos          int64            // contiguous position: bytes received without a gap
 	part         []byte           // the part being filled
+	partCap      int              // the size at which it is full
 	pending      map[int64][]byte // chunks ahead of pos, keyed by offset
 	pendingBytes int
 	uploadID     string
@@ -152,14 +157,21 @@ func (u *uploader) WriteAt(p []byte, off int64) (int, error) {
 func (u *uploader) appendData(data []byte) error {
 	for len(data) > 0 {
 		if u.part == nil {
-			u.part = make([]byte, 0, u.cfg.partSize)
+			size := u.cfg.partSize
+			if u.cfg.partSizer != nil {
+				var err error
+				if size, err = u.cfg.partSizer(int(u.partNum) + 1); err != nil {
+					return sftpError(err)
+				}
+			}
+			u.part, u.partCap = make([]byte, 0, size), size
 		}
-		n := min(u.cfg.partSize-len(u.part), len(data))
+		n := min(u.partCap-len(u.part), len(data))
 		u.part = append(u.part, data[:n]...)
 		u.pos += int64(n)
 		u.received.Store(u.pos)
 		data = data[n:]
-		if len(u.part) == u.cfg.partSize {
+		if len(u.part) == u.partCap {
 			if err := u.flushPart(); err != nil {
 				return err
 			}

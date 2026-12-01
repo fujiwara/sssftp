@@ -109,6 +109,10 @@ type Server struct {
 	// DefaultMaxSessions is used.
 	MaxSessions int
 
+	// PartSize decides the size of each part of a multipart upload. If
+	// nil, every part has DefaultPartSize bytes, which limits a file to
+	// about 78 GiB. See PartSizer, SteppedPartSize and MaxUploadSize.
+	PartSize PartSizer
 	// UploadConcurrency is the number of parts of one file uploaded in
 	// parallel. If zero, DefaultUploadConcurrency is used.
 	UploadConcurrency int
@@ -258,8 +262,20 @@ func (s *Server) eventHook() EventHook {
 }
 
 func (s *Server) uploadConfig() uploadConfig {
+	sizer := s.PartSize
+	if sizer == nil {
+		sizer = FixedPartSize(DefaultPartSize)
+	}
 	cfg := uploadConfig{
-		partSize:     DefaultPartSize,
+		// A size S3 would refuse fails the upload here, at the part it
+		// is for, and not when S3 is asked to complete the upload.
+		partSizer: func(partNumber int) (int, error) {
+			size := sizer(partNumber)
+			if err := checkPartSize(size); err != nil {
+				return 0, fmt.Errorf("part %d: %w: %w", partNumber, err, sftp.ErrSSHFxFailure)
+			}
+			return size, nil
+		},
 		concurrency:  s.UploadConcurrency,
 		reorderLimit: s.ReorderBufferSize,
 	}

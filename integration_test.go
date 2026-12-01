@@ -1939,6 +1939,24 @@ func (l lazyUsers) LookupUser(ctx context.Context, req *sssftp.AuthRequest) (*ss
 	return l().LookupUser(ctx, req)
 }
 
+// An upload with parts of sizes that change is stored whole.
+func TestPartSize(t *testing.T) {
+	const mib = 1024 * 1024
+	sizer, err := sssftp.SteppedPartSize(5*mib, sssftp.PartSizeStep{FromPart: 2, Size: 6 * mib}, sssftp.PartSizeStep{FromPart: 3, Size: 7 * mib})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := setup(t, func(srv *sssftp.Server) { srv.PartSize = sizer })
+	c := env.client(t, sftp.UseConcurrentWrites(true))
+	// parts of 5, 6 and 7 MiB, and a rest
+	data := randomData(t, (5+6+7)*mib+4321)
+	p := env.path("stepped.bin")
+	putFile(t, c, p, data)
+	if got := getFile(t, c, p); !bytes.Equal(got, data) {
+		t.Error("data read differs from the data written")
+	}
+}
+
 func TestStatWhileWriting(t *testing.T) {
 	env := setup(t)
 	c := env.client(t)
