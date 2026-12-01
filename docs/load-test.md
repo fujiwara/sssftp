@@ -16,18 +16,18 @@ connected over the loopback interface. Each connection transfers one file in the
 | Transfers | Connections | File size | Time | Throughput | Peak memory of the gateway | Per connection |
 |---|---|---|---|---|---|---|
 | upload | 1 | 1024 MiB | 6.8 s | 150 MiB/s | 80 MiB | 63.0 MiB |
-| download | 1 | 1024 MiB | 5.5 s | 188 MiB/s | 36 MiB | 19.0 MiB |
+| download | 1 | 1024 MiB | 5.4 s | 188 MiB/s | 30 MiB | 13.0 MiB |
 | upload | 10 | 128 MiB | 2.6 s | 497 MiB/s | 395 MiB | 37.8 MiB |
-| download | 10 | 128 MiB | 1.6 s | 806 MiB/s | 132 MiB | 11.5 MiB |
+| download | 10 | 128 MiB | 1.4 s | 910 MiB/s | 93 MiB | 7.6 MiB |
 | upload | 50 | 32 MiB | 3.2 s | 496 MiB/s | 1445 MiB | 28.6 MiB |
-| download | 50 | 32 MiB | 1.8 s | 874 MiB/s | 505 MiB | 9.8 MiB |
+| download | 50 | 32 MiB | 1.8 s | 894 MiB/s | 322 MiB | 6.1 MiB |
 | upload | 100 | 16 MiB | 3.0 s | 537 MiB/s | 2132 MiB | 21.1 MiB |
-| download | 100 | 16 MiB | 2.0 s | 814 MiB/s | 915 MiB | 9.0 MiB |
+| download | 100 | 16 MiB | 1.9 s | 862 MiB/s | 567 MiB | 5.5 MiB |
 
 Peak memory is the peak resident set size of the gateway process, which is
 started anew for each row. Per connection is that peak less the 17 MiB of
 an idle gateway, divided by the connections. The rows of downloads are
-of 2026-12-02, after the buffer of a download was made smaller (see below).
+of 2026-12-02, after the buffer of a download was made smaller twice (see below).
 
 Connections that are logged in, have an SFTP session, and do nothing:
 
@@ -111,7 +111,7 @@ killed for memory it would have been able to free. It is a target the
 runtime works towards, not a guarantee: `MaxUploads` is still what bounds
 the memory that is in use.
 
-**A download costs about 10 MiB**, and 19 MiB for the single fast one. Of that, the gateway's own buffer for the file is 4 MiB. With `GOGC=25` the hundred downloads took 7 MiB each instead of 9, so about 2 MiB is what the garbage collector lets the heap grow by, and the remaining 3 MiB, of SSH, SFTP and the HTTP client, was not looked into.
+**A download costs about 6 MiB**, and 13 MiB for the single fast one. Of that, the gateway's own buffer for the file is 2 MiB. It is 4 MiB, and the download about 10 MiB, for a client that reads further out of order than the load program does. The rest is what the garbage collector lets the heap grow by, and SSH, SFTP and the HTTP client.
 
 **A connection that does nothing costs 130 to 200 KiB.** That is the
 buffers of SSH, the workers of the SFTP session, and the S3 client of the
@@ -151,6 +151,13 @@ at the same throughput. The window itself could not be made smaller: the
 clients decide how far out of order requests arrive, and rclone and
 paramiko need 2 and 3 MiB of it. See
 [ADR 0036](ADR/0036-read-window-is-a-ring.md).
+
+It can start smaller, though. The window is now 2 MiB, which is as far out
+of order as OpenSSH and rclone get, and becomes 4 MiB for a file whose
+client needs more. That took a download from about 10 MiB to about 6. A
+window of 1 MiB to start with, which one download alone suggested, was no
+gain at all with many at once. See
+[ADR 0037](ADR/0037-read-window-starts-small.md).
 
 The same idea was tried for uploads, keeping the buffers of uploaded parts
 for the parts to come. It made no measurable difference and was not kept.

@@ -61,7 +61,7 @@ Sessions are limited for the same reason, and because each has workers of its ow
 
 ### What the server can take
 
-`MaxOpenFiles` bounds a connection, and `MaxConnections` the number of connections. Their product is far more than an instance has. What an operator can plan with is `MaxUploads`, the uploads in progress at once on the whole server: memory is then about that many times 65 MiB, plus about 10 MiB for each download and 0.2 MiB for each connection ([load-test.md](../load-test.md)). An upload past the limit is refused when its file is opened, and the client can try again.
+`MaxOpenFiles` bounds a connection, and `MaxConnections` the number of connections. Their product is far more than an instance has. What an operator can plan with is `MaxUploads`, the uploads in progress at once on the whole server: memory is then about that many times 65 MiB, plus about 6 MiB for each download and 0.2 MiB for each connection ([load-test.md](../load-test.md)). An upload past the limit is refused when its file is opened, and the client can try again.
 
 A deployment exposed to users it does not trust needs `MaxConnections`, `MaxUploads`, and a memory limit on the process, with `GOMEMLIMIT` set somewhat below that limit so that the Go runtime collects before the process is killed ([load-test.md](../load-test.md#what-it-shows)).
 

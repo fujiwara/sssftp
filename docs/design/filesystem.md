@@ -75,10 +75,11 @@ Many clients set permissions or modification time after an upload. Returning an 
 
 SFTP clients read a file as many small requests, often several in parallel and slightly out of order. Issuing one GetObject per request would be slow and costly.
 
-- An open file keeps one ranged GetObject stream and a window of the 4 MiB most recently read from it, in one buffer that lasts as long as the file is open. The buffer is a ring, in which the newest data overwrites the oldest. It starts at 64 KiB and doubles as the file is read, up to the window and room for a request (4 MiB and 64 KiB), and to no more than the file. It is larger only if a single request asks for more than 64 KiB, which pkg/sftp does not pass on.
+- An open file keeps one ranged GetObject stream and a window of the data most recently read from it, in one buffer that lasts as long as the file is open. The buffer is a ring, in which the newest data overwrites the oldest. It starts at 64 KiB and doubles as the file is read, up to the window and room for a request (64 KiB), and to no more than the file. It is larger only if a single request asks for more than 64 KiB, which pkg/sftp does not pass on.
+- The window is 2 MiB at first: what OpenSSH and rclone, with 64 requests of 32 KiB outstanding, can be out of order by. A request that is behind it, and that a window of 4 MiB would have held, makes it 4 MiB for the rest of the file, at the cost of one new stream. See [ADR 0037](../ADR/0037-read-window-starts-small.md).
 - A request inside the window is served from memory. A request up to 4 MiB past the stream position is served by reading the stream forward.
 - Any other request (a seek, or a request further out of order than the window) starts a new ranged GetObject. The number of streams a read took is told to the observer.
-- The window is as large as it is because of clients, which send requests from several threads or fetch ahead: rclone is 2 MiB out of order, paramiko 3 MiB. A smaller window would cost them a GetObject for many of their requests. See [ADR 0036](../ADR/0036-read-window-is-a-ring.md).
+- The window is as large as it is because of clients, which send many requests at once, from several threads, or fetch ahead: OpenSSH and rclone are up to 2 MiB out of order, paramiko 3 MiB. A window too small for a client costs it a GetObject for many of its requests. See [ADR 0036](../ADR/0036-read-window-is-a-ring.md).
 - A new stream starts 512 KiB before the requested offset, because the first request to arrive is often not the one with the lowest offset.
 - The size is taken from HeadObject when the file is opened. A missing object is reported at open.
 

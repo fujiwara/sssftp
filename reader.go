@@ -12,12 +12,18 @@ import (
 )
 
 const (
-	// readWindow is how much data behind the newest byte read stays
+	// readWindow is the most data behind the newest byte read that stays
 	// buffered, to serve requests that arrive out of order. It is what
 	// clients need that send many requests at once: about 2 MiB for
 	// rclone, 3 MiB for paramiko, and close to 4 MiB for OpenSSH asked
 	// for requests larger than the server answers whole.
 	readWindow = 4 * 1024 * 1024
+	// readWindowInitial is the window an open file starts with: the 64
+	// requests of 32 KiB that OpenSSH and rclone have outstanding at
+	// once, which is as far out of order as they get, also when many
+	// downloads share the processors. A request that shows it to be too
+	// small makes it readWindow.
+	readWindowInitial = 2 * 1024 * 1024
 	// readSkipLimit is how far ahead of the stream a request may be before
 	// the stream is restarted at the requested offset instead of read through.
 	readSkipLimit = 4 * 1024 * 1024
@@ -44,6 +50,7 @@ const (
 //
 // The window is a ring: the newest data overwrites the oldest, so nothing
 // is moved and the buffer is no larger than the window and one request.
+// It starts small and grows when the client turns out to need more.
 type reader struct {
 	ctx    context.Context
 	client getObjectAPI
@@ -64,12 +71,17 @@ type reader struct {
 	bufStart int64
 	served   int64
 	streams  int // streams opened: GetObject calls
-	firstErr error
-	closed   bool
+	// window is how much behind the newest byte read is kept:
+	// readWindowInitial, or readWindow once a request needed more.
+	window int64
+	// streamStart is the offset the stream began at.
+	streamStart int64
+	firstErr    error
+	closed      bool
 }
 
 func newReader(ctx context.Context, client getObjectAPI, bucket, key string, size int64, onClose func(int64, int, error)) *reader {
-	return &reader{ctx: ctx, client: client, bucket: bucket, key: key, size: size, onClose: onClose}
+	return &reader{ctx: ctx, client: client, bucket: bucket, key: key, size: size, onClose: onClose, window: readWindowInitial}
 }
 
 // ReadAt implements io.ReaderAt. It is safe for concurrent use.
@@ -85,7 +97,20 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 	}
 	end := min(off+int64(len(p)), r.size)
 	streamPos := r.bufStart + int64(r.held)
-	if r.body == nil || off < r.bufStart || off > streamPos+readSkipLimit {
+	if r.body != nil && off < r.bufStart && off >= r.streamStart && streamPos-off <= readWindow {
+		// The stream has passed this request and its data is gone from
+		// the buffer, but a larger window would have had it: this
+		// client is further out of order than the window allows for.
+		// It gets the whole window at once, and the new stream begins
+		// where that window would begin now, since the requests sent
+		// along with this one can be anywhere in it. A new stream is
+		// then paid for once per file.
+		r.window = readWindow
+		if err := r.restart(max(r.streamStart, streamPos-readWindow)); err != nil {
+			r.failed(err)
+			return 0, err
+		}
+	} else if r.body == nil || off < r.bufStart || off > streamPos+readSkipLimit {
 		if err := r.restart(max(0, off-readBehind)); err != nil {
 			r.failed(err)
 			return 0, err
@@ -135,6 +160,7 @@ func (r *reader) restart(off int64) error {
 	}
 	r.body = out.Body
 	r.bufStart = off
+	r.streamStart = off
 	return nil
 }
 
@@ -148,7 +174,7 @@ func (r *reader) fill(off, end int64) error {
 	}
 	// The buffer has to hold the request whole, and holds the window
 	// before it if it can. It is no larger than the object.
-	limit := int(min(r.size, readWindow+max(readSlack, end-off)))
+	limit := int(min(r.size, r.window+max(readSlack, end-off)))
 	if skip := end - streamPos - int64(limit); skip > 0 {
 		// The request is further ahead than the buffer is large: what
 		// would not stay in it is read and thrown away.
