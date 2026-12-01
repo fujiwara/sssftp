@@ -17,9 +17,9 @@ var ErrServerClosed = errors.New("sssftp: server closed")
 // connState is what the Server knows of one connection for Shutdown.
 // A nil *connState tracks nothing.
 type connState struct {
-	nc net.Conn
-	// cancel ends the context of the connection, which also ends the S3
-	// calls made for it, and closes nc.
+	// cancel ends the context of the connection. That closes the
+	// connection and ends what is being done for it: an authenticator
+	// in the handshake, the S3 calls of a request.
 	cancel context.CancelFunc
 
 	mu       sync.Mutex
@@ -92,7 +92,7 @@ func (c *connState) closeSoon() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.lingerGen == gen {
-			c.nc.Close()
+			c.cancel()
 		}
 	})
 }
@@ -130,7 +130,7 @@ func (c *connState) drain() {
 	c.draining = true
 	switch {
 	case !c.loggedIn:
-		c.nc.Close()
+		c.cancel()
 	case c.files == 0:
 		// Not at once: the reply to a close that came just before the
 		// shutdown may still be on its way out.

@@ -837,6 +837,41 @@ func TestShutdown(t *testing.T) {
 		}
 	})
 
+	t.Run("ends a handshake that is waiting for an authenticator", func(t *testing.T) {
+		auth := stalledAuthenticator{done: make(chan error, 1)}
+		env := setup(t, func(srv *sssftp.Server) { srv.PasswordAuthenticator = auth })
+		dialed := make(chan error, 1)
+		go func() {
+			conn, err := env.dialSSH("someone", ssh.Password("secret"))
+			if err == nil {
+				conn.Close()
+			}
+			dialed <- err
+		}()
+		// Wait until the login is in the authenticator's hands.
+		time.Sleep(300 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		if err := env.srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		select {
+		case err := <-env.served:
+			if !errors.Is(err, sssftp.ErrServerClosed) {
+				t.Errorf("Serve returned %v, want ErrServerClosed", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Serve did not return while an authenticator was stalled")
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("the shutdown took %v", elapsed)
+		}
+		if err := <-dialed; err == nil {
+			t.Error("the login succeeded")
+		}
+	})
+
 	t.Run("waits for a download and a listing", func(t *testing.T) {
 		env := setup(t)
 		c := env.client(t)
