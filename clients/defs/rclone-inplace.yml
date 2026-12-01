@@ -1,0 +1,27 @@
+# rclone with --inplace, the setting recommended for a server whose files
+# are objects (docs/clients.md): an upload goes to its final name instead
+# of to a temporary name followed by a rename. Otherwise as rclone.yml.
+name: rclone-inplace
+setup: |
+  cat > "$STATE_DIR/rclone.conf" <<CONF
+  [sssftp]
+  type = sftp
+  host = $HOST
+  port = $PORT
+  user = $ACCESS_KEY
+  pass = $(rclone obscure "$SECRET_KEY")
+  known_hosts_file = $KNOWN_HOSTS
+  CONF
+env:
+  RCLONE_CONFIG: ${STATE_DIR}/rclone.conf
+  # --inplace
+  RCLONE_INPLACE: "true"
+verbs:
+  put:      rclone copyto "$FILE" "sssftp:/$BUCKET/$KEY"
+  get:      rclone copyto "sssftp:/$BUCKET/$KEY" "$OUT"
+  list:     rclone lsf "sssftp:/$BUCKET/$PREFIX"
+  delete:   rclone deletefile "sssftp:/$BUCKET/$KEY"
+  rename:   rclone moveto "sssftp:/$BUCKET/$SRC" "sssftp:/$BUCKET/$DST"
+  mkdir:    rclone mkdir "sssftp:/$BUCKET/$PREFIX"
+  rmdir:    rclone rmdir "sssftp:/$BUCKET/$PREFIX"
+  put_tree: rclone copy "$DIR" "sssftp:/$BUCKET/$PREFIX"

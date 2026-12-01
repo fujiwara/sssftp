@@ -31,7 +31,7 @@ session() {
 verb=$1
 shift
 case $verb in
-    put)      session "put $(q "$(win "$1")") $(q "/$BUCKET/$2")" ;;
+    put)      session "put ${WINSCP_PUT_OPTIONS:-} $(q "$(win "$1")") $(q "/$BUCKET/$2")" ;;
     get)      session "get $(q "/$BUCKET/$1") $(q "$(win "$2")")" ;;
     # an entry's line starts with its permissions; the rest is the session's chatter
     list)     session "ls $(q "/$BUCKET/$1/")" | grep -E '^[-dD]' | grep -Ev ' \.\.?$' ;;
@@ -39,6 +39,6 @@ case $verb in
     rename)   session "mv $(q "/$BUCKET/$1") $(q "/$BUCKET/$2")" ;;
     mkdir)    session "mkdir $(q "/$BUCKET/$1")" ;;
     rmdir)    session "rmdir $(q "/$BUCKET/$1")" ;;
-    put_tree) session "put $(q "$(win "$1")\\*") $(q "/$BUCKET/$2/")" ;;
+    put_tree) session "put ${WINSCP_PUT_OPTIONS:-} $(q "$(win "$1")\\*") $(q "/$BUCKET/$2/")" ;;
     *)        echo "unknown verb: $verb" >&2; exit 2 ;;
 esac
