@@ -94,8 +94,8 @@ key as a known_hosts file), `HOST_FINGERPRINT` (the same as
 the known_hosts file, nothing of the caller's configuration), `LIB`,
 `TOOLS` (where `setup` keeps a downloaded client), `STATE_DIR` (a
 directory for the client's own configuration) and `GATEWAY_LOG` (the log
-of the gateway, which `write-events` and `wait-write-event` read to wait
-for the end of an upload that a client does not wait for itself).
+of the gateway, which `wait-uploads-ended` reads to wait for the end of
+an upload that a client does not wait for itself).
 
 ## Adding a client
 
@@ -114,7 +114,9 @@ Things runn does that are easy to trip on:
   followed by a space is run as one broken line, its newlines escaped.
   Keep ": " out of such commands.
 - A command stops at its first line that fails. To go on after a verb
-  that may fail, put `|| ...` on its line.
+  that may fail, put `|| ...` on its line. A verb that must not be
+  excused that way, because it could not even tell what happened, ends
+  the step itself with `exit`.
 - A scenario that would pass without doing anything proves nothing: check
   the result through `same-object` / `no-object` or the client's output,
   not the exit code alone.
