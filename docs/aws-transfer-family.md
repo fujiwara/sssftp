@@ -27,7 +27,7 @@ It compares with what AWS documents in [Transferring files over a server endpoin
 | When an uploaded file can be seen | Not documented | When the client has closed it. While it is being written, only the connection that writes it sees it |
 | `rename` onto an existing file | Not supported | The plain rename is refused. The `posix-rename@openssh.com` extension, which sshfs and rclone use, replaces the file |
 | `rename` of a file larger than 5 GiB | Not documented | Fails |
-| Largest file | 5 TB | About 78 GiB with the default parts of 8 MiB. Up to the 5 TiB of S3 when the deployment sets larger parts (`Server.PartSize`) |
+| Largest file | 5 TB | About 78 GiB with the default parts of 8 MiB. More when the deployment sets larger parts (`Server.PartSize`): the gateway sends up to 10,000 parts of up to 5 GiB each, so the limit is then the largest object the storage service accepts |
 | Files and directories open at once on one connection | Not documented | 32 by default |
 | Connections to one server | 10,000 sessions | No limit unless the deployment sets one |
 | A client that does not respond at all | Disconnected after 300 seconds | No separate timeout; the idle timeout closes it |
@@ -47,7 +47,7 @@ It compares with what AWS documents in [Transferring files over a server endpoin
 
 ## What to check when moving
 
-- **Scripts that rely on partial files.** After an interrupted upload there is no object here. A script that looked for a partial object, or compared sizes to detect one as AWS advises, finds nothing instead.
+- **Scripts that rely on partial files.** An interrupted upload stores nothing here. For a new file there is then no object. For a file that replaces one, the object that was there before is still there, whole and unchanged. A script that looked for a partial object, or compared sizes to detect one as AWS advises, finds nothing or the old file, and must not take the old file for the new one: its time and size are those of the earlier upload.
 - **Tools that set times or permissions and check the result.** Both are ignored without an error. The time of a file is the time it was stored.
 - **Files above 78 GiB.** They need a deployment with larger parts. Ask the operator, or see [design/upload.md](design/upload.md) for `Server.PartSize`.
 - **Many files open at once.** A client set to transfer more than 32 files in parallel on one connection gets errors for the ones past the limit.
