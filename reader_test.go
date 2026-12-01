@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -199,11 +200,11 @@ func TestReaderLargeRequestAcrossTheBuffer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 8 MiB from 3 MiB before the end of what is buffered: more than the
-	// buffer has room for, so room is made, and not at the cost of the
-	// 3 MiB the request begins with
+	// 8 MiB from 512 KiB before the end of what is buffered: more than
+	// the buffer has room for, so room is made, and not at the cost of
+	// what the request begins with
 	large := make([]byte, 8*1024*1024)
-	start := off - 3*1024*1024
+	start := off - 512*1024
 	if _, err := r.ReadAt(large, start); err != nil {
 		t.Fatalf("ReadAt(offset=%d, %d bytes): %v", start, len(large), err)
 	}
@@ -246,8 +247,10 @@ func TestReaderBufferGrows(t *testing.T) {
 	if !bytes.Equal(got, api.data) {
 		t.Error("data read differs from the object")
 	}
-	if c := len(r.buf); c != size {
-		t.Errorf("the buffer has %d bytes after the file was read, want its size, %d", c, size)
+	// io.ReadAll asks for more at once than the buffer has slack for,
+	// which makes it larger, but not larger than the file.
+	if c := len(r.buf); c < readWindowInitial || c > size {
+		t.Errorf("the buffer has %d bytes after the file was read, want %d to %d", c, readWindowInitial, size)
 	}
 	if api.gets != 1 {
 		t.Errorf("GetObject was called %d times, want 1", api.gets)
@@ -263,7 +266,7 @@ func TestReaderOutOfOrderWithinTheWindow(t *testing.T) {
 	defer r.Close()
 	rng := rand.New(rand.NewPCG(1, 2))
 	// Cut the file into requests, and scramble them within stretches of
-	// half the window. The first request stays first: a stream starts
+	// three quarters of the window, more than the window starts with. The first request stays first: a stream starts
 	// near the request that opens it.
 	type span struct{ off, n int }
 	var spans []span
@@ -274,7 +277,7 @@ func TestReaderOutOfOrderWithinTheWindow(t *testing.T) {
 	}
 	for i := 1; i < len(spans); {
 		j := i
-		for j < len(spans) && spans[j].off-spans[i].off < readWindow/2 {
+		for j < len(spans) && spans[j].off-spans[i].off < 3*readWindow/4 {
 			j++
 		}
 		rng.Shuffle(j-i, func(a, b int) { spans[i+a], spans[i+b] = spans[i+b], spans[i+a] })
@@ -292,8 +295,64 @@ func TestReaderOutOfOrderWithinTheWindow(t *testing.T) {
 	if !bytes.Equal(got, api.data) {
 		t.Error("data read differs from the object")
 	}
+	// One stream more than a file read in order: the first request that
+	// misses the small window makes it the full one.
+	if api.gets != 2 {
+		t.Errorf("GetObject was called %d times, want 2", api.gets)
+	}
+}
+
+// A client that sends its requests in order, which arrive a few requests
+// out of order, is served from one stream and the small window.
+func TestReaderSmallWindowForRequestsInOrder(t *testing.T) {
+	const size, chunk = 24 * 1024 * 1024, 32 * 1024
+	r, api := newTestReader(t, size)
+	defer r.Close()
+	got := make([]byte, size)
+	// 48 requests at a time, scrambled: a megabyte and a half out of order
+	rng := rand.New(rand.NewPCG(3, 4))
+	for base := 0; base < size; base += 48 * chunk {
+		order := rng.Perm(48)
+		if base == 0 {
+			// the first request opens the stream
+			i := slices.Index(order, 0)
+			order[0], order[i] = order[i], order[0]
+		}
+		for _, i := range order {
+			off := base + i*chunk
+			if _, err := r.ReadAt(got[off:off+chunk], int64(off)); err != nil {
+				t.Fatalf("ReadAt(offset=%d): %v", off, err)
+			}
+		}
+	}
+	if !bytes.Equal(got, api.data) {
+		t.Error("data read differs from the object")
+	}
 	if api.gets != 1 {
 		t.Errorf("GetObject was called %d times, want 1", api.gets)
+	}
+	if c := len(r.buf); c > readWindowInitial+readSlack {
+		t.Errorf("the buffer has %d bytes, want at most %d", c, readWindowInitial+readSlack)
+	}
+}
+
+// A seek back does not make the window larger: only a request the full
+// window would have held does.
+func TestReaderSeekKeepsTheSmallWindow(t *testing.T) {
+	const size = 32 * 1024 * 1024
+	r, _ := newTestReader(t, size)
+	defer r.Close()
+	buf := make([]byte, 32*1024)
+	for off := int64(0); off < 20*1024*1024; off += int64(len(buf)) {
+		if _, err := r.ReadAt(buf, off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.ReadAt(buf, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if r.window != readWindowInitial {
+		t.Errorf("the window is %d bytes after a seek back, want %d", r.window, readWindowInitial)
 	}
 }
 
@@ -312,5 +371,67 @@ func TestReaderCountsStreams(t *testing.T) {
 	r.Close()
 	if streams != 3 {
 		t.Errorf("the download is reported with %d streams, want 3", streams)
+	}
+}
+
+// A request that only the slack of the full buffer would have held makes
+// the window grow too, instead of being taken for a seek every time.
+func TestReaderGrowsForARequestInTheSlack(t *testing.T) {
+	const chunk, batch = 32 * 1024, 130
+	const size = 5 * batch * chunk
+	r, api := newTestReader(t, size)
+	defer r.Close()
+	got := make([]byte, size)
+	// In every batch the first request, the last, and then the rest: the
+	// second one is as far behind the last as the full buffer is large.
+	for base := 0; base < size; base += batch * chunk {
+		order := []int{0, batch - 1}
+		for i := 1; i < batch-1; i++ {
+			order = append(order, i)
+		}
+		for _, i := range order {
+			off := base + i*chunk
+			if _, err := r.ReadAt(got[off:off+chunk], int64(off)); err != nil {
+				t.Fatalf("ReadAt(offset=%d): %v", off, err)
+			}
+		}
+	}
+	if !bytes.Equal(got, api.data) {
+		t.Error("data read differs from the object")
+	}
+	if api.gets != 2 {
+		t.Errorf("GetObject was called %d times, want 2", api.gets)
+	}
+}
+
+// When the window grows, the new stream is read up to where the old one
+// was, so that requests around that position are not taken for seeks.
+func TestReaderGrowthKeepsTheStreamPosition(t *testing.T) {
+	const size, chunk = 16 * 1024 * 1024, 32 * 1024
+	r, api := newTestReader(t, size)
+	defer r.Close()
+	buf := make([]byte, chunk)
+	read := func(off int64) {
+		t.Helper()
+		if _, err := r.ReadAt(buf, off); err != nil {
+			t.Fatalf("ReadAt(offset=%d): %v", off, err)
+		}
+		if !bytes.Equal(buf, api.data[off:off+chunk]) {
+			t.Fatalf("data read at offset %d differs from the object", off)
+		}
+	}
+	// everything up to 3 MiB but one request, which then comes late
+	for off := int64(0); off < 3*1024*1024; off += chunk {
+		if off != 2*chunk {
+			read(off)
+		}
+	}
+	read(2 * chunk)
+	// ahead of where the stream was, within what is read through, and
+	// back to where it was
+	read(5 * 1024 * 1024)
+	read(3 * 1024 * 1024)
+	if api.gets != 2 {
+		t.Errorf("GetObject was called %d times, want 2", api.gets)
 	}
 }

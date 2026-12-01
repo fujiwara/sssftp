@@ -79,7 +79,7 @@ Things to know when reading them:
 
 - `sssftp.logins` with `failure` counts each wrong password, and once a connection that ends without a login after it offered a public key. It is not the number of connections that failed to log in.
 - `sssftp.transfer.bytes` is counted when a file is closed, not while it is transferred. A large transfer shows as one step at its end.
-- `sssftp.read.streams` is counted when a file is closed too. A file read from start to end takes one stream, so against `sssftp.operations` of `read` it should stay near one. Well above one means clients that seek, or that send their requests further out of order than the server keeps data for ([filesystem.md](filesystem.md#reads)): every such request is a GetObject of its own.
+- `sssftp.read.streams` is counted when a file is closed too. A file read from start to end takes one stream, or two with a client that needs the larger window, so against `sssftp.operations` of `read` it should stay between one and two. Well above that means clients that seek, or that send their requests further out of order than the server keeps data for ([filesystem.md](filesystem.md#reads)): every such request is a GetObject of its own.
 - `not_found` is a normal outcome of `stat`: clients ask whether a path exists before they create it.
 - `connection_lost` on a `write` is an upload that was aborted because the connection ended.
 - `limit_exceeded` is an open that was refused because the connection, the tenant or the server had as many files open or uploads in progress as it may. A steady rate of it means a limit is too low for the load, or someone is testing it.

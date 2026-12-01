@@ -1,6 +1,6 @@
 # 0036: The read window is a ring of 4 MiB
 
-- Status: Accepted
+- Status: Superseded by 0037 in the size the window starts with; the ring and the size it can reach stand
 - Date: 2026-12-02
 
 ## Context
