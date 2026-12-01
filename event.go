@@ -20,6 +20,11 @@ const (
 	EventMkdir  EventType = "mkdir"
 	EventRmdir  EventType = "rmdir"
 	EventRename EventType = "rename"
+	// EventHomeUnavailable reports, after a login, that the home directory
+	// of the user does not exist or cannot be reached with the user's
+	// credentials. The login is not refused. Path is the home directory
+	// and Err says what is wrong with it.
+	EventHomeUnavailable EventType = "home_unavailable"
 )
 
 // Event describes something a user did. It never contains secrets.

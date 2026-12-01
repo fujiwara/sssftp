@@ -182,17 +182,45 @@ func (h *handler) stat(ctx context.Context, loc location) (*fileInfo, error) {
 	if err == nil {
 		return &fileInfo{name: name, size: aws.ToInt64(head.ContentLength), modTime: aws.ToTime(head.LastModified)}, nil
 	}
-	if !isNotFound(err) {
-		return nil, sftpError(err)
+	// Not there as a file, or not allowed to be asked about as one: a user
+	// who may list "dir/" and read "dir/*" may still be denied the HEAD
+	// of the key "dir" itself. Either way it can be a directory.
+	headErr := err
+	if !isNotFound(headErr) && !isForbidden(headErr) {
+		return nil, sftpError(headErr)
 	}
 	dir, err := h.isDir(ctx, loc)
-	if err != nil {
+	switch {
+	case err == nil && dir:
+		return dirInfo(name, time.Time{}), nil
+	case isForbidden(headErr):
+		// not a directory the user can see, so the answer is the denial
+		return nil, sftpError(headErr)
+	case err != nil:
 		return nil, sftpError(err)
 	}
-	if !dir {
-		return nil, sftp.ErrSSHFxNoSuchFile
+	return nil, sftp.ErrSSHFxNoSuchFile
+}
+
+// checkHome reports what is wrong with the home directory, or nil: it does
+// not exist, it is a file, or the user's credentials do not reach it. The
+// root is always there, even for a user who may not list buckets.
+func (h *handler) checkHome(ctx context.Context) error {
+	loc, err := h.resolver.Resolve(h.home)
+	if err != nil {
+		return err
 	}
-	return dirInfo(name, time.Time{}), nil
+	if loc.isRoot() {
+		return nil
+	}
+	info, err := h.stat(ctx, loc)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return failure(loc.String() + " is not a directory")
+	}
+	return nil
 }
 
 // Fileread implements sftp.FileReader.

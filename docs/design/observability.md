@@ -8,6 +8,8 @@ What a deployment can see of the gateway, and where it comes from.
 | Events | `Server.EventHook` | Audit: a record of each login and file operation, once it is done |
 | Metrics and traces | `Server.Observer` | Monitoring: how much, how long, how often it fails |
 
+Besides logins and file operations there is one event that reports a condition: `home_unavailable`, emitted after a login whose home directory is not there ([filesystem.md](filesystem.md#a-home-directory-that-is-not-there)).
+
 Events and the observer overlap on purpose. An event is a record for people and audit systems, emitted when something is done. The observer sees both ends of everything, which is what a count of operations in progress, a duration, or a span needs, and it gives each operation the context its S3 calls are made with.
 
 ## The observer
