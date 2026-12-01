@@ -69,7 +69,9 @@ func run() error {
 		User:            *user,
 		Auth:            []ssh.AuthMethod{ssh.Password(*password)},
 		HostKeyCallback: ssh.FixedHostKey(key),
-		Timeout:         30 * time.Second,
+		// a server with several host keys must offer the one that is given
+		HostKeyAlgorithms: []string{key.Type()},
+		Timeout:           30 * time.Second,
 	}
 
 	// dial logs in and starts an SFTP session. The function it returns
