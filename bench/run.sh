@@ -5,16 +5,25 @@
 #
 #   ./bench/run.sh                      the default cases
 #   CASES="10:64 100:8" ./bench/run.sh  connections:MiB per file, per case
+#   SMALL_CASES="50:200:64" ./bench/run.sh  connections:files each:KiB per file
 set -euo pipefail
 
 PORT=${PORT:-7522}
 BACKEND_PORT=${BACKEND_PORT:-7570}
 # connections:size of each file in MiB. Each case stores connections x size.
-CASES=${CASES:-"1:1024 10:128 50:32 100:16"}
+CASES=${CASES-"1:1024 10:128 50:32 100:16"}
+# connections:files of each:size of each file in KiB. Each connection
+# transfers its files one after another.
+SMALL_CASES=${SMALL_CASES-"50:200:64 50:40:1024"}
+# workers:files of each:size of each file in KiB. Each worker logs in,
+# sends one file and disconnects, for every file.
+CHURN_CASES=${CHURN_CASES-"50:100:64 10:10:32768"}
 # connections that log in and then do nothing, per case
-IDLE_CASES=${IDLE_CASES:-"100 1000"}
+IDLE_CASES=${IDLE_CASES-"100 1000"}
 # extra flags for the gateway, such as "-max-connections 10"
 GATEWAY_FLAGS=${GATEWAY_FLAGS:-}
+# environment of the gateway, such as "GOGC=400 GOMEMLIMIT=1GiB"
+GATEWAY_ENV=${GATEWAY_ENV:-}
 
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
@@ -61,8 +70,11 @@ wait_for "$BACKEND_PORT"
 # A gateway per phase, so that its peak memory is that of the phase.
 start_gateway() {
     # shellcheck disable=SC2086
-    "$WORK/sssftp" -listen "127.0.0.1:$PORT" -host-key "$WORK/keys/host_key" \
-        -endpoint "http://127.0.0.1:$BACKEND_PORT" $GATEWAY_FLAGS 2>> "$WORK/sssftp.log" &
+    : > "$WORK/gateway.err"
+    # gctrace prints a line for each collection, which the churn phase counts
+    # shellcheck disable=SC2086
+    env $GATEWAY_ENV GODEBUG=gctrace=1 "$WORK/sssftp" -listen "127.0.0.1:$PORT" -host-key "$WORK/keys/host_key" \
+        -endpoint "http://127.0.0.1:$BACKEND_PORT" $GATEWAY_FLAGS 2> "$WORK/gateway.err" &
     gateway_pid=$!
     wait_for "$PORT"
     ssh-keygen -y -f "$WORK/keys/host_key" > "$WORK/keys/host_key.pub"
@@ -71,6 +83,11 @@ stop_gateway() {
     kill "$gateway_pid"
     wait "$gateway_pid" 2>/dev/null || true
     gateway_pid=""
+    grep -v '^gc [0-9]' "$WORK/gateway.err" >> "$WORK/sssftp.log" || true
+}
+# the processor time the gateway has used so far, in seconds
+cpu_seconds() {
+    awk -v hz="$(getconf CLK_TCK)" '{ sub(/.*\) /, ""); printf "%.1f", ($12 + $13) / hz }' "/proc/$gateway_pid/stat"
 }
 # the peak resident memory of the gateway so far, in MiB
 peak_mib() { awk '/^VmHWM:/ { printf "%d", $2 / 1024 }' "/proc/$gateway_pid/status"; }
@@ -90,6 +107,43 @@ phase() { # MODE CONNECTIONS MIB
     peak=$(peak_mib)
     [ -n "$idle" ] && [ -n "$peak" ] || { echo "could not read the memory of the gateway" >&2; exit 1; }
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$conns" "$mib" "$seconds" "$rate" "$idle" "$peak" >> "$WORK/results.tsv"
+    stop_gateway
+}
+
+# One phase of small files: every connection transfers several, one after
+# another.
+small_phase() { # MODE CONNECTIONS FILES KIB
+    local mode=$1 conns=$2 files=$3 kib=$4 out idle seconds rate peak
+    start_gateway
+    idle=$(peak_mib)
+    out=$("$WORK/load" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
+        -host-key "$WORK/keys/host_key.pub" -dir /load/case -connections "$conns" \
+        -files "$files" -size $((kib * 1024)) -mode "$mode")
+    seconds=$(jq -er '.seconds * 10 | round / 10' <<<"$out")
+    rate=$(jq -er '.files_per_second | round' <<<"$out")
+    peak=$(peak_mib)
+    [ -n "$idle" ] && [ -n "$peak" ] || { echo "could not read the memory of the gateway" >&2; exit 1; }
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$conns" "$files" "$kib" "$seconds" "$rate" "$idle" "$peak" >> "$WORK/small.tsv"
+    stop_gateway
+}
+
+# Connections that come and go: every file is sent on a connection of its
+# own. Besides the memory, what the gateway spends on it: processor time,
+# and garbage collections.
+churn_phase() { # WORKERS FILES KIB
+    local conns=$1 files=$2 kib=$3 out idle seconds rate peak cpu gcs
+    start_gateway
+    idle=$(peak_mib)
+    out=$("$WORK/load" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
+        -host-key "$WORK/keys/host_key.pub" -dir /load/case -connections "$conns" \
+        -files "$files" -size $((kib * 1024)) -mode upload -reconnect)
+    seconds=$(jq -er '.seconds * 10 | round / 10' <<<"$out")
+    rate=$(jq -er '.files_per_second | round' <<<"$out")
+    peak=$(peak_mib)
+    cpu=$(cpu_seconds)
+    gcs=$(grep -c '^gc [0-9]' "$WORK/gateway.err" || true)
+    [ -n "$idle" ] && [ -n "$peak" ] && [ -n "$cpu" ] || { echo "could not read the figures of the gateway" >&2; exit 1; }
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$conns" "$files" "$kib" "$seconds" "$rate" "$peak" "$cpu" "$gcs" >> "$WORK/churn.tsv"
     stop_gateway
 }
 
@@ -120,6 +174,21 @@ for case in $CASES; do
     phase download "$conns" "$mib"
     rm -rf "$WORK/backend/load/case"
 done
+: > "$WORK/churn.tsv"
+for case in $CHURN_CASES; do
+    IFS=: read -r conns files kib <<<"$case"
+    echo "    $conns workers, $files connections each with a file of $kib KiB"
+    churn_phase "$conns" "$files" "$kib"
+    rm -rf "$WORK/backend/load/case"
+done
+: > "$WORK/small.tsv"
+for case in $SMALL_CASES; do
+    IFS=: read -r conns files kib <<<"$case"
+    echo "    $conns connections, $files files of $kib KiB each"
+    small_phase upload "$conns" "$files" "$kib"
+    small_phase download "$conns" "$files" "$kib"
+    rm -rf "$WORK/backend/load/case"
+done
 
 {
     if [ -s "$WORK/idle.tsv" ]; then
@@ -128,13 +197,31 @@ done
         awk -F'\t' '{ printf "| %d | %d MiB | %d KiB |\n", $1, $3, ($3 - $2) * 1024 / $1 }' "$WORK/idle.tsv"
         echo
     fi
-    echo "| Transfers | Connections | File size | Time | Throughput | Peak memory of the gateway | Per connection |"
-    echo "|---|---|---|---|---|---|---|"
-    awk -F'\t' '{
-        printf "| %s | %d | %d MiB | %s s | %d MiB/s | %d MiB | %.1f MiB |\n", $1, $2, $3, $4, $5, $7, ($7 - $6) / $2
-    }' "$WORK/results.tsv"
-    echo
-    echo "Peak memory is the peak resident set size (VmHWM) of the gateway process, which is started anew for each row. Per connection is that peak less the $(awk -F'\t' 'NR == 1 { print $6 }' "$WORK/results.tsv") MiB of an idle gateway, divided by the connections."
+    if [ -s "$WORK/results.tsv" ]; then
+        echo "| Transfers | Connections | File size | Time | Throughput | Peak memory of the gateway | Per connection |"
+        echo "|---|---|---|---|---|---|---|"
+        awk -F'\t' '{
+            printf "| %s | %d | %d MiB | %s s | %d MiB/s | %d MiB | %.1f MiB |\n", $1, $2, $3, $4, $5, $7, ($7 - $6) / $2
+        }' "$WORK/results.tsv"
+        echo
+    fi
+    if [ -s "$WORK/small.tsv" ]; then
+        echo "| Transfers | Connections | Files of each | File size | Time | Files per second | Peak memory of the gateway | Per connection |"
+        echo "|---|---|---|---|---|---|---|---|"
+        awk -F'\t' '{
+            printf "| %s | %d | %d | %d KiB | %s s | %d | %d MiB | %.1f MiB |\n", $1, $2, $3, $4, $5, $6, $8, ($8 - $7) / $2
+        }' "$WORK/small.tsv"
+        echo
+    fi
+    if [ -s "$WORK/churn.tsv" ]; then
+        echo "| Uploads, each on a connection of its own | At once | File size | Time | Files per second | Peak memory of the gateway | Processor time of the gateway | Garbage collections |"
+        echo "|---|---|---|---|---|---|---|---|"
+        awk -F'\t' '{
+            printf "| %d | %d | %d KiB | %s s | %d | %d MiB | %s s | %d |\n", $1 * $2, $1, $3, $4, $5, $6, $7, $8
+        }' "$WORK/churn.tsv"
+        echo
+    fi
+    echo "Peak memory is the peak resident set size (VmHWM) of the gateway process, which is started anew for each row. Per connection is that peak less the memory of the gateway before the transfers, divided by the connections."
 } > "$WORK/report.md"
 cat "$WORK/report.md"
 echo "report: $WORK/report.md"

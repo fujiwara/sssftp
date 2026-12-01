@@ -38,6 +38,10 @@ var (
 	errClosed     = fmt.Errorf("file is closed: %w", sftp.ErrSSHFxFailure)
 )
 
+// firstPartInitialSize is the capacity the buffer of the first part of an
+// upload starts with.
+const firstPartInitialSize = 64 << 10
+
 type uploadConfig struct {
 	// partSize is the size of every part. partSizer, if set, decides the
 	// size of each part instead.
@@ -169,9 +173,23 @@ func (u *uploader) appendData(data []byte) error {
 					return sftpError(err)
 				}
 			}
-			u.part, u.partCap = make([]byte, 0, size), size
+			u.partCap = size
+			if u.partNum == 0 {
+				// Most files are smaller than a part: the first part
+				// starts small and grows with what is written. A file
+				// that fills it has shown that it is large, and its
+				// other parts are allocated whole.
+				size = min(size, firstPartInitialSize)
+			}
+			u.part = make([]byte, 0, size)
 		}
 		n := min(u.partCap-len(u.part), len(data))
+		if need := len(u.part) + n; need > cap(u.part) {
+			// doubling, so that all the copying is less than the part
+			grown := make([]byte, len(u.part), min(u.partCap, max(need, 2*cap(u.part))))
+			copy(grown, u.part)
+			u.part = grown
+		}
 		u.part = append(u.part, data[:n]...)
 		u.pos += int64(n)
 		u.received.Store(u.pos)

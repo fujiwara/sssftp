@@ -396,3 +396,94 @@ func TestUploaderTooLarge(t *testing.T) {
 		t.Fatalf("got error %v, want %v", err, errTooLarge)
 	}
 }
+
+// The buffer of the first part grows with what is written, so that a small
+// file does not take the memory of a whole part.
+func TestUploaderFirstPartGrows(t *testing.T) {
+	const partSize = 4 * firstPartInitialSize
+	cfg := uploadConfig{partSize: partSize, concurrency: 2, reorderLimit: partSize}
+	// partCap reports the capacity of the part being filled.
+	partCap := func(u *uploader) int {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		return cap(u.part)
+	}
+	// write sends data in chunks whose size does not divide the capacities.
+	write := func(t *testing.T, u *uploader, data []byte, from int) {
+		t.Helper()
+		const chunk = 30_001
+		for off := from; off < len(data); off += chunk {
+			if _, err := u.WriteAt(data[off:min(off+chunk, len(data))], int64(off)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	t.Run("a small file", func(t *testing.T) {
+		api := newFakeUploadAPI()
+		u := newUploader(t.Context(), api, "bucket", "key", cfg, nil)
+		data := randomBytes(t, 1000)
+		write(t, u, data, 0)
+		if got := partCap(u); got != firstPartInitialSize {
+			t.Errorf("the buffer of a file of 1000 bytes has a capacity of %d, want %d", got, firstPartInitialSize)
+		}
+		if err := u.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(api.objects["key"], data) {
+			t.Error("uploaded object differs from the data written")
+		}
+	})
+
+	t.Run("a file of less than a part", func(t *testing.T) {
+		api := newFakeUploadAPI()
+		u := newUploader(t.Context(), api, "bucket", "key", cfg, nil)
+		data := randomBytes(t, firstPartInitialSize+firstPartInitialSize/2)
+		write(t, u, data, 0)
+		if got := partCap(u); got < len(data) || got >= partSize {
+			t.Errorf("the buffer of a file of %d bytes has a capacity of %d, want less than a part of %d", len(data), got, partSize)
+		}
+		if err := u.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(api.objects["key"], data) || api.puts != 1 {
+			t.Errorf("puts=%d, or the object differs from the data written", api.puts)
+		}
+	})
+
+	t.Run("a file of several parts", func(t *testing.T) {
+		api := newFakeUploadAPI()
+		u := newUploader(t.Context(), api, "bucket", "key", cfg, nil)
+		data := randomBytes(t, 2*partSize+partSize/2)
+		// into the second part, which is allocated whole
+		middle := partSize + 30_001
+		write(t, u, data[:middle], 0)
+		if got := partCap(u); got != partSize {
+			t.Errorf("the buffer of the second part has a capacity of %d, want %d", got, partSize)
+		}
+		write(t, u, data, middle)
+		if err := u.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(api.objects["key"], data) || len(api.parts) != 3 {
+			t.Errorf("parts=%d, or the object differs from the data written", len(api.parts))
+		}
+		for num, part := range api.parts {
+			if want := min(partSize, len(data)-int(num-1)*partSize); len(part) != want {
+				t.Errorf("part %d has %d bytes, want %d", num, len(part), want)
+			}
+		}
+	})
+
+	// A part smaller than the initial capacity is not given more than it needs.
+	t.Run("parts smaller than the initial capacity", func(t *testing.T) {
+		api := newFakeUploadAPI()
+		u := newTestUploader(t, api)
+		if _, err := u.WriteAt([]byte("x"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := partCap(u); got != testUploadConfig.partSize {
+			t.Errorf("the buffer has a capacity of %d, want the part size of %d", got, testUploadConfig.partSize)
+		}
+	})
+}
