@@ -121,6 +121,10 @@ type Server struct {
 	shutdown shutdownState
 }
 
+// testHookHomeChecked, if set by a test, is called when the check of a
+// user's home directory has ended and its event, if any, has been emitted.
+var testHookHomeChecked func(user string)
+
 // homeCheckTimeout bounds the check of the home directory after a login.
 const homeCheckTimeout = 30 * time.Second
 
@@ -552,6 +556,9 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 			if err := h.checkHome(checkCtx); err != nil && ctx.Err() == nil {
 				logger.WarnContext(ctx, "the home directory is not available", "user", user, "home", h.home, "error", err)
 				emit(&Event{Type: EventHomeUnavailable, Path: h.home, Err: err})
+			}
+			if testHookHomeChecked != nil {
+				testHookHomeChecked(user)
 			}
 		}()
 	}

@@ -1824,8 +1824,12 @@ func TestHomeDirectoryCheck(t *testing.T) {
 		}
 		return auth
 	}
-	// login logs in as user and returns the events about its home directory.
-	login := func(t *testing.T, env *testEnv, user, home string) []sssftp.Event {
+	// checked receives the user whose home directory has been checked.
+	checked := make(chan string, 10)
+	t.Cleanup(sssftp.SetHomeCheckedHook(func(user string) { checked <- user }))
+	// login logs in as user and returns the events about its home
+	// directory. checked is nil when no check is expected.
+	login := func(t *testing.T, env *testEnv, checked chan string, user, home string) []sssftp.Event {
 		conn, err := env.dialSSH(user, ssh.PublicKeys(env.userKey))
 		if err != nil {
 			t.Fatalf("login of %s: %v", user, err)
@@ -1838,19 +1842,18 @@ func TestHomeDirectoryCheck(t *testing.T) {
 		if _, err := c.ReadDir("/" + env.bucket); err != nil {
 			t.Errorf("listing as %s: %v", user, err)
 		}
+		// Disconnecting cancels a check in progress, so wait for it.
+		// Other logins of the test are checked too; theirs are skipped.
+		for waiting := checked != nil; waiting; {
+			select {
+			case got := <-checked:
+				waiting = got != user
+			case <-time.After(10 * time.Second):
+				t.Fatalf("the home directory of %s was not checked", user)
+			}
+		}
 		c.Close()
 		conn.Close()
-		// The check has ended when the connection has.
-		eventually(t, "logout of "+user, func() error {
-			env.events.mu.Lock()
-			defer env.events.mu.Unlock()
-			for _, ev := range env.events.events {
-				if ev.Type == sssftp.EventLogout && ev.User == user {
-					return nil
-				}
-			}
-			return errors.New("no logout event yet")
-		})
 		var found []sssftp.Event
 		for _, ev := range env.events.find(sssftp.EventHomeUnavailable, home) {
 			if ev.User == user {
@@ -1893,7 +1896,7 @@ func TestHomeDirectoryCheck(t *testing.T) {
 		{"isfile", "/" + env.bucket + "/home/file.txt", true},
 	} {
 		t.Run(tc.user, func(t *testing.T) {
-			events := login(t, env, tc.user, tc.home)
+			events := login(t, env, checked, tc.user, tc.home)
 			if tc.wantEvent {
 				if len(events) != 1 || events[0].Err == nil {
 					t.Errorf("events about the home directory: %+v, want one with an error", events)
@@ -1912,8 +1915,19 @@ func TestHomeDirectoryCheck(t *testing.T) {
 				return users(t, env, map[string]string{"unchecked": "/sssftp-no-such-bucket"})
 			})
 		})
-		if events := login(t, env, "unchecked", "/sssftp-no-such-bucket"); len(events) != 0 {
+		if events := login(t, env, nil, "unchecked", "/sssftp-no-such-bucket"); len(events) != 0 {
 			t.Errorf("events about the home directory with the check disabled: %+v", events)
+		}
+		for {
+			select {
+			case user := <-checked:
+				if user == "unchecked" {
+					t.Error("the home directory was checked with the check disabled")
+				}
+				continue
+			default:
+			}
+			break
 		}
 	})
 }
