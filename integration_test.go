@@ -432,6 +432,40 @@ func TestLogin(t *testing.T) {
 	})
 }
 
+// signalingLimiter is an AuthLimiter that tells when a failure has been
+// recorded. The server records a failed login after the client has seen it
+// fail, so a test that counts failures must wait for the record.
+type signalingLimiter struct {
+	sssftp.AuthLimiter
+	failures chan struct{}
+}
+
+func newSignalingLimiter(maxFailures int) *signalingLimiter {
+	return &signalingLimiter{
+		AuthLimiter: sssftp.NewMemoryAuthLimiter(maxFailures, time.Hour),
+		failures:    make(chan struct{}, 100),
+	}
+}
+
+func (l *signalingLimiter) Record(ctx context.Context, req *sssftp.AuthRequest, success bool) {
+	l.AuthLimiter.Record(ctx, req, success)
+	if !success {
+		l.failures <- struct{}{}
+	}
+}
+
+// waitFailures waits until n more failures have been recorded.
+func (l *signalingLimiter) waitFailures(t *testing.T, n int) {
+	t.Helper()
+	for range n {
+		select {
+		case <-l.failures:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the server did not record the failed login")
+		}
+	}
+}
+
 func TestAuthLimit(t *testing.T) {
 	login := func(env *testEnv, auth ssh.AuthMethod, user string) error {
 		conn, err := env.dialSSH(user, auth)
@@ -440,15 +474,19 @@ func TestAuthLimit(t *testing.T) {
 		}
 		return err
 	}
+	// setupLimited starts a server that allows three failures.
+	setupLimited := func(t *testing.T) (*testEnv, *signalingLimiter) {
+		limiter := newSignalingLimiter(3)
+		return setup(t, func(srv *sssftp.Server) { srv.AuthLimiter = limiter }), limiter
+	}
 
 	t.Run("wrong passwords", func(t *testing.T) {
-		env := setup(t, func(srv *sssftp.Server) {
-			srv.AuthLimiter = sssftp.NewMemoryAuthLimiter(3, time.Hour)
-		})
+		env, limiter := setupLimited(t)
 		for i := range 3 {
 			if err := login(env, ssh.Password("wrong"), env.accessKey); err == nil {
 				t.Fatalf("login %d with a wrong password succeeded", i+1)
 			}
+			limiter.waitFailures(t, 1)
 		}
 		if err := login(env, ssh.Password(env.secretKey), env.accessKey); err == nil {
 			t.Error("login succeeded after the allowed number of failures")
@@ -459,9 +497,7 @@ func TestAuthLimit(t *testing.T) {
 	})
 
 	t.Run("successes are not failures", func(t *testing.T) {
-		env := setup(t, func(srv *sssftp.Server) {
-			srv.AuthLimiter = sssftp.NewMemoryAuthLimiter(3, time.Hour)
-		})
+		env, _ := setupLimited(t)
 		for i := range 10 {
 			if err := login(env, ssh.Password(env.secretKey), env.accessKey); err != nil {
 				t.Fatalf("login %d: %v", i+1, err)
@@ -470,9 +506,7 @@ func TestAuthLimit(t *testing.T) {
 	})
 
 	t.Run("several keys offered are one failure at most", func(t *testing.T) {
-		env := setup(t, func(srv *sssftp.Server) {
-			srv.AuthLimiter = sssftp.NewMemoryAuthLimiter(3, time.Hour)
-		})
+		env, limiter := setupLimited(t)
 		// Four unknown keys and then the right one, as an agent holding
 		// several keys does: a login, and no failure.
 		keys := []ssh.Signer{newSigner(t), newSigner(t), newSigner(t), newSigner(t), env.userKey}
@@ -486,6 +520,10 @@ func TestAuthLimit(t *testing.T) {
 			if err := login(env, ssh.PublicKeys(newSigner(t), newSigner(t)), "alice"); err == nil {
 				t.Fatalf("login %d with unknown keys succeeded", i+1)
 			}
+			limiter.waitFailures(t, 1)
+		}
+		if n := len(limiter.failures); n != 0 {
+			t.Errorf("%d failures too many were recorded", n)
 		}
 		if err := login(env, ssh.PublicKeys(env.userKey), "alice"); err == nil {
 			t.Error("login succeeded after the allowed number of failed connections")

@@ -65,6 +65,12 @@ func parseOptions(args []string) (*options, error) {
 	if o.logFormat != "text" && o.logFormat != "json" {
 		return nil, fmt.Errorf("invalid -log-format %q: must be text or json", o.logFormat)
 	}
+	if o.authFailures < 0 {
+		return nil, fmt.Errorf("invalid -auth-max-failures %d: must not be negative", o.authFailures)
+	}
+	if o.authFailures > 0 && o.authWindow <= 0 {
+		return nil, fmt.Errorf("invalid -auth-failure-window %v: must be positive", o.authWindow)
+	}
 	if !o.accessKeyLogin && o.users == "" {
 		return nil, errors.New("no authentication method: set -users or enable -access-key-login")
 	}

@@ -40,8 +40,6 @@ func TestMemoryAuthLimiter(t *testing.T) {
 	if l.Allow(ctx, a) {
 		t.Error("an attempt was allowed after a success")
 	}
-	// A refused attempt is not a failure: it does not extend the refusal.
-	l.Record(ctx, a, false)
 
 	now = now.Add(31 * time.Second) // 61s: the failure at 0s has left the window
 	if !l.Allow(ctx, a) {
@@ -58,6 +56,44 @@ func TestMemoryAuthLimiter(t *testing.T) {
 	}
 	if len(l.failures) != 0 {
 		t.Errorf("%d addresses are kept after their failures left the window", len(l.failures))
+	}
+}
+
+// Attempts that were allowed at the same time can all fail, past the limit.
+// The newest failures are the ones that count.
+func TestMemoryAuthLimiterOverlappingFailures(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	l := NewMemoryAuthLimiter(1, time.Minute)
+	l.now = func() time.Time { return now }
+	ctx := t.Context()
+	a := authRequestFrom("192.0.2.1", 1000)
+
+	l.Record(ctx, a, false) // at 0s
+	now = now.Add(50 * time.Second)
+	l.Record(ctx, a, false) // at 50s, from an attempt allowed before 0s
+	now = now.Add(11 * time.Second)
+	if l.Allow(ctx, a) {
+		t.Error("an attempt at 61s was allowed 11s after a failure")
+	}
+	now = now.Add(50 * time.Second)
+	if !l.Allow(ctx, a) {
+		t.Error("an attempt at 111s was refused 61s after the last failure")
+	}
+}
+
+func TestNewMemoryAuthLimiterRejectsInvalidSettings(t *testing.T) {
+	for _, tc := range []struct {
+		maxFailures int
+		window      time.Duration
+	}{{0, time.Minute}, {-1, time.Minute}, {3, 0}, {3, -time.Second}} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("NewMemoryAuthLimiter(%d, %v) did not panic", tc.maxFailures, tc.window)
+				}
+			}()
+			NewMemoryAuthLimiter(tc.maxFailures, tc.window)
+		}()
 	}
 }
 

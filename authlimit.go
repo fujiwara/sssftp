@@ -28,8 +28,9 @@ type AuthLimiter interface {
 
 // MemoryAuthLimiter is an AuthLimiter that allows a remote address a number
 // of failures within a time window. While an address has that many
-// failures in the window, its attempts are refused. A refused attempt is
-// not a failure, so an address is allowed again as its failures age out.
+// failures in the window, its attempts are refused. The Server does not
+// record a refused attempt as a failure, so an address is allowed again as
+// its failures age out.
 //
 // The state is in memory and belongs to one process. Behind a load
 // balancer each instance counts on its own, and the server must see the
@@ -47,8 +48,12 @@ type MemoryAuthLimiter struct {
 var _ AuthLimiter = (*MemoryAuthLimiter)(nil)
 
 // NewMemoryAuthLimiter returns a limiter that allows maxFailures failures
-// per window from one remote address.
+// per window from one remote address. It panics unless both are positive:
+// with anything else the limiter would refuse everything or nothing.
 func NewMemoryAuthLimiter(maxFailures int, window time.Duration) *MemoryAuthLimiter {
+	if maxFailures <= 0 || window <= 0 {
+		panic("sssftp: NewMemoryAuthLimiter needs a positive number of failures and a positive window")
+	}
 	return &MemoryAuthLimiter{
 		maxFailures: maxFailures,
 		window:      window,
@@ -86,9 +91,11 @@ func (l *MemoryAuthLimiter) Record(_ context.Context, req *AuthRequest, success 
 	defer l.mu.Unlock()
 	key := limiterKey(req.RemoteAddr)
 	recent := l.recent(key)
+	// Attempts that were allowed at the same time can fail past the
+	// limit. Keep the newest maxFailures: the address is refused until
+	// the oldest of those leaves the window.
 	if len(recent) >= l.maxFailures {
-		// already refused; keeping more would only delay the release
-		return
+		recent = recent[len(recent)-l.maxFailures+1:]
 	}
 	l.failures[key] = append(recent, l.now())
 	l.sweep()
