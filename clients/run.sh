@@ -61,8 +61,8 @@ export TOOLS=$WORK/tools
 echo "==> installing tools (mise, pinned in mise.toml and clients/mise.toml)"
 mise trust --quiet 2>/dev/null || true
 mise --cd clients trust --quiet 2>/dev/null || true
-mise install --quiet
-mise --cd clients install --quiet
+mise install
+mise --cd clients install
 # the tools under test, runn, yq, jq and the root mise.toml's backends
 eval "$(mise --cd clients env --shell bash)"
 export PATH=$ROOT/clients/bin:$PATH
