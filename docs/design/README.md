@@ -1,0 +1,35 @@
+# sssftp design
+
+sssftp is an SFTP gateway for existing S3-compatible object storage.
+It targets multi-tenant cloud services that already offer an S3-compatible storage service and want to give the same tenants SFTP access to the same buckets.
+
+sssftp is a library. A service operator embeds it in their own server binary and plugs in implementations of its interfaces (authentication first of all). The repository also ships a reference server for proof of concept and local use.
+
+## Contents
+
+| Document | Topic |
+|---|---|
+| [architecture.md](architecture.md) | Components, package layout, the server API, extension points planned for operations |
+| [authentication.md](authentication.md) | SSH authentication, the authenticator interfaces, how S3 credentials reach the gateway |
+| [filesystem.md](filesystem.md) | Path namespace, mapping of SFTP operations to S3, reads |
+| [upload.md](upload.md) | Writes: in-memory reordering and streaming multipart upload |
+| [testing.md](testing.md) | Local verification and integration tests |
+
+Decisions and their reasons are recorded in [../ADR/](../ADR/).
+
+## Scope of the proof of concept
+
+Included:
+
+- SFTP subsystem over SSH, public key and password authentication
+- Path-style namespace (`/<bucket>/<key>`)
+- List, stat, read, write, remove, mkdir, rmdir, rename of files
+- Reference server with a static user file and with S3 access key login
+
+Designed for but not implemented yet:
+
+- LOGICAL-style path mappings (chroot, virtual directories)
+- PROXY protocol
+- Audit event delivery beyond logging
+- Metrics and traces
+- Connection limits, idle timeout, graceful shutdown

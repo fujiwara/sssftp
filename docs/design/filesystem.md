@@ -1,0 +1,74 @@
+# Filesystem mapping
+
+## Path namespace
+
+Paths follow the PATH home directory type of AWS Transfer Family.
+
+| SFTP path | Meaning |
+|---|---|
+| `/` | The list of buckets visible to the user (ListBuckets) |
+| `/<bucket>` | A bucket, shown as a directory |
+| `/<bucket>/<key>` | An object, or a directory if `<key>/` is a prefix |
+
+- The initial directory after login is `Session.HomeDirectory`.
+- Users are not confined to the home directory. What they can reach is decided by their S3 credentials.
+- Paths are cleaned before resolution, so `..` cannot produce anything outside this namespace.
+
+### Path resolver
+
+Translating an SFTP path into a bucket and key is a separate layer between the SFTP handlers and the S3 calls. LOGICAL-style mappings (an entry path mapped to a target `/bucket/prefix`, used for chroot and virtual directories) will be added in this layer, driven by extra fields in `Session`. The handlers and the S3 backend do not need to change for that.
+
+## Directories
+
+S3 has no directories. sssftp presents them as follows.
+
+- A directory exists if at least one object key starts with `<path>/`.
+- An empty directory is represented by a zero-byte marker object whose key ends with `/`. This is the convention used by the AWS console and AWS Transfer Family.
+- Marker objects are not shown as entries in listings.
+
+## Operations
+
+| SFTP operation | S3 mapping |
+|---|---|
+| List directory | ListObjectsV2 with delimiter `/`. Common prefixes become directories, objects become files. Paginated |
+| Stat | HeadObject. If not found, ListObjectsV2 on `<key>/` with one result to detect a directory |
+| Read | GetObject with a range. See below |
+| Write | Multipart upload. See [upload.md](upload.md) |
+| Remove file | DeleteObject |
+| Mkdir | PutObject of the marker `<key>/`. Fails directly under `/` (no bucket creation) |
+| Rmdir | DeleteObject of the marker. Fails if the directory contains anything else. Fails directly under `/` (no bucket deletion) |
+| Rename file | CopyObject, then DeleteObject of the source |
+| Rename directory | Not supported, returns an error |
+| Setstat (chmod, chown, utimes, truncate) | Does nothing and returns success |
+| Symlink, readlink, hard link | Not supported, returns an error |
+
+### Rename
+
+- Not atomic. If the delete fails after the copy, both objects exist.
+- Plain SFTP rename fails when the destination exists. `posix-rename@openssh.com` overwrites it.
+- Objects larger than 5 GiB cannot be copied with a single CopyObject. Renaming them returns an error for now.
+- Directory rename would have to copy and delete every object under the prefix, with time proportional to the object count and a half-moved result on failure. It is rejected instead.
+
+### Setstat
+
+Many clients set permissions or modification time after an upload. Returning an error would make them report the transfer as failed, so the request is accepted and ignored.
+
+## File attributes
+
+| Attribute | Value |
+|---|---|
+| Size | Object size. 0 for directories |
+| Modification time | Object LastModified. Bucket creation date for buckets. Unset for other directories |
+| Mode | Regular file `0644`, directory `0755` |
+| Owner | uid and gid 0 |
+
+## Reads
+
+SFTP clients read a file as many small requests, often several in parallel and slightly out of order. Issuing one GetObject per request would be slow and costly.
+
+- An open file keeps a ranged GetObject stream and a read-ahead buffer in memory.
+- Requests that fall inside or just after the buffered window are served from it.
+- A request far from the window (a seek) starts a new ranged GetObject at that offset.
+- The buffer size is bounded per open file.
+
+Files opened for both reading and writing are not supported.

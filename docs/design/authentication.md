@@ -1,0 +1,82 @@
+# Authentication
+
+## Model
+
+Authentication answers two questions at once:
+
+1. Is this SSH client allowed in?
+2. Which S3 credentials does the gateway use on its behalf?
+
+Both answers come from an authenticator that the embedding program supplies. The gateway has no privileged storage credentials. After login it acts on S3 only with the credentials of the authenticated user, so a bug in the gateway cannot cross tenant boundaries that the storage service enforces.
+
+This follows the custom identity provider model of AWS Transfer Family, with S3 credentials taking the place of an IAM role.
+
+## Interfaces
+
+A sketch. Names may change during implementation.
+
+```go
+type AuthRequest struct {
+    User       string
+    RemoteAddr net.Addr
+}
+
+type Session struct {
+    User          string
+    HomeDirectory string                  // e.g. "/bucket/prefix". "/" if empty
+    Endpoint      string
+    Region        string
+    Credentials   aws.CredentialsProvider
+    UsePathStyle  bool
+}
+
+// PublicKeyAuthenticator looks up a user by name.
+type PublicKeyAuthenticator interface {
+    LookupUser(ctx context.Context, req *AuthRequest) (*User, error)
+}
+
+type User struct {
+    PublicKeys []ssh.PublicKey
+    Session    *Session
+}
+
+// PasswordAuthenticator verifies a user name and password.
+type PasswordAuthenticator interface {
+    AuthenticatePassword(ctx context.Context, req *AuthRequest, password string) (*Session, error)
+}
+```
+
+`Session.Credentials` is a provider rather than a fixed key pair so that implementations can hand out temporary credentials and refresh them during a long session.
+
+`Session` is where LOGICAL-style path mappings will be added later. See [filesystem.md](filesystem.md).
+
+## Public key authentication
+
+The authenticator returns the public keys registered for the user name. sssftp compares the key offered by the client against that list and verifies the signature.
+
+- Matching keys is done by the library, not by the embedding program, to keep that security-critical step in one place.
+- `LookupUser` must have no side effects. SSH clients probe whether a key is acceptable before signing with it, so the lookup runs for connections that never complete authentication.
+- A login event is emitted only after the SSH handshake has completed.
+
+## Password authentication
+
+The authenticator receives the user name and password and decides.
+
+The library ships one implementation: **S3 access key login**. The user name is an access key ID and the password is its secret access key. The resulting `Session` uses that key pair as its credentials.
+
+- The embedding program can replace how the key pair is verified. The default verifies it by calling ListBuckets.
+- The embedding program can replace how the home directory is chosen. The default is `/`.
+- Temporary credentials that need a session token cannot be used this way.
+
+Points the embedding program must take care of:
+
+- The secret access key reaches the gateway in plain text inside the SSH channel. It must not be logged or included in events.
+- A client that does not verify the host key can leak a reusable secret to a man in the middle. Publish the host key fingerprint to users.
+- Each attempt can cause a call to the storage service. Rate limiting of authentication attempts is needed before production use.
+
+## Reference server
+
+`cmd/sssftp` supports both methods:
+
+- Public key: a static file that lists users with their authorized keys, home directory, and S3 credentials.
+- Password: S3 access key login against a configured endpoint.
