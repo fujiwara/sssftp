@@ -75,7 +75,7 @@ Many clients set permissions or modification time after an upload. Returning an 
 
 SFTP clients read a file as many small requests, often several in parallel and slightly out of order. Issuing one GetObject per request would be slow and costly.
 
-- An open file keeps one ranged GetObject stream and a window of the data most recently read from it (4 MiB, at most 8 MiB before it is trimmed).
+- An open file keeps one ranged GetObject stream and a window of the data most recently read from it (4 MiB, at most 8 MiB before it is trimmed), in one buffer that lasts as long as the file is open. The buffer has 9 MiB (less for a smaller file): the window, a skip ahead, and room for the request. It is larger only if a single request asks for more than 1 MiB. See [ADR 0029](../ADR/0029-one-read-buffer-per-open-file.md).
 - A request inside the window is served from memory. A request up to 4 MiB past the stream position is served by reading the stream forward.
 - Any other request (a seek) starts a new ranged GetObject.
 - A new stream starts 512 KiB before the requested offset, because the first request to arrive is often not the one with the lowest offset.

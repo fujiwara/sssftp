@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Runs many concurrent uploads and downloads against the reference server
+# in front of a local versitygw, and records the throughput and the memory
+# of the gateway process. See bench/README.md.
+#
+#   ./bench/run.sh                      the default cases
+#   CASES="10:64 100:8" ./bench/run.sh  connections:MiB per file, per case
+set -euo pipefail
+
+PORT=${PORT:-7522}
+BACKEND_PORT=${BACKEND_PORT:-7570}
+# connections:size of each file in MiB. Each case stores connections x size.
+CASES=${CASES:-"1:1024 10:128 50:32 100:16"}
+# connections that log in and then do nothing, per case
+IDLE_CASES=${IDLE_CASES:-"100 1000"}
+# extra flags for the gateway, such as "-max-connections 10"
+GATEWAY_FLAGS=${GATEWAY_FLAGS:-}
+
+cd "$(dirname "$0")/.."
+ROOT=$(pwd)
+WORK=$ROOT/bench/work
+rm -rf "$WORK"
+mkdir -p "$WORK/backend/load" "$WORK/keys"
+
+ACCESS_KEY=SSSFTPLOADKEY0000000
+SECRET_KEY=sssftploadsecret00000000000000000000000k
+
+# versitygw from the repository's mise.toml, jq from the client run's
+mise trust --quiet 2>/dev/null || true
+mise --cd clients trust --quiet 2>/dev/null || true
+mise install --quiet
+mise --cd clients install --quiet
+eval "$(mise --cd clients env --shell bash)"
+
+echo "==> building"
+go build -o "$WORK/sssftp" ./cmd/sssftp
+go build -o "$WORK/load" ./bench/load
+
+listening() { (exec 3<> "/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+wait_for() {
+    for _ in $(seq 1 50); do
+        listening "$1" && return 0
+        sleep 0.2
+    done
+    echo "nothing is listening on port $1" >&2
+    return 1
+}
+if listening "$BACKEND_PORT" || listening "$PORT"; then
+    echo "port $BACKEND_PORT or $PORT is already in use" >&2
+    exit 2
+fi
+
+echo "==> starting versitygw"
+versitygw --port "127.0.0.1:$BACKEND_PORT" --access "$ACCESS_KEY" --secret "$SECRET_KEY" --quiet \
+    posix "$WORK/backend" > "$WORK/versitygw.log" 2>&1 &
+backend_pid=$!
+gateway_pid=""
+trap 'kill "$backend_pid" $gateway_pid 2>/dev/null || true' EXIT
+wait_for "$BACKEND_PORT"
+
+# A gateway per phase, so that its peak memory is that of the phase.
+start_gateway() {
+    # shellcheck disable=SC2086
+    "$WORK/sssftp" -listen "127.0.0.1:$PORT" -host-key "$WORK/keys/host_key" \
+        -endpoint "http://127.0.0.1:$BACKEND_PORT" $GATEWAY_FLAGS 2>> "$WORK/sssftp.log" &
+    gateway_pid=$!
+    wait_for "$PORT"
+    ssh-keygen -y -f "$WORK/keys/host_key" > "$WORK/keys/host_key.pub"
+}
+stop_gateway() {
+    kill "$gateway_pid"
+    wait "$gateway_pid" 2>/dev/null || true
+    gateway_pid=""
+}
+# the peak resident memory of the gateway so far, in MiB
+peak_mib() { awk '/^VmHWM:/ { printf "%d", $2 / 1024 }' "/proc/$gateway_pid/status"; }
+
+# One phase: a fresh gateway, the transfers, and what they cost.
+phase() { # MODE CONNECTIONS MIB
+    local mode=$1 conns=$2 mib=$3 out idle seconds rate peak
+    start_gateway
+    idle=$(peak_mib)
+    out=$("$WORK/load" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
+        -host-key "$WORK/keys/host_key.pub" -dir /load/case -connections "$conns" \
+        -size $((mib * 1024 * 1024)) -mode "$mode")
+    # each on a line of its own, so that a failure ends the run and no row
+    # is written with a figure missing
+    seconds=$(jq -er '.seconds * 10 | round / 10' <<<"$out")
+    rate=$(jq -er '.mib_per_second | round' <<<"$out")
+    peak=$(peak_mib)
+    [ -n "$idle" ] && [ -n "$peak" ] || { echo "could not read the memory of the gateway" >&2; exit 1; }
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$conns" "$mib" "$seconds" "$rate" "$idle" "$peak" >> "$WORK/results.tsv"
+    stop_gateway
+}
+
+# Connections that are logged in and do nothing: what one costs to keep.
+idle_phase() { # CONNECTIONS
+    local conns=$1 idle peak
+    start_gateway
+    idle=$(peak_mib)
+    "$WORK/load" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
+        -host-key "$WORK/keys/host_key.pub" -connections "$conns" -mode idle -hold 5s > /dev/null
+    peak=$(peak_mib)
+    [ -n "$idle" ] && [ -n "$peak" ] || { echo "could not read the memory of the gateway" >&2; exit 1; }
+    printf '%s\t%s\t%s\n' "$conns" "$idle" "$peak" >> "$WORK/idle.tsv"
+    stop_gateway
+}
+
+echo "==> running"
+: > "$WORK/idle.tsv"
+for conns in $IDLE_CASES; do
+    echo "    $conns idle connections"
+    idle_phase "$conns"
+done
+: > "$WORK/results.tsv"
+for case in $CASES; do
+    conns=${case%:*} mib=${case#*:}
+    echo "    $conns connections, $mib MiB each"
+    phase upload "$conns" "$mib"
+    phase download "$conns" "$mib"
+    rm -rf "$WORK/backend/load/case"
+done
+
+{
+    if [ -s "$WORK/idle.tsv" ]; then
+        echo "| Idle connections | Peak memory of the gateway | Per connection |"
+        echo "|---|---|---|"
+        awk -F'\t' '{ printf "| %d | %d MiB | %d KiB |\n", $1, $3, ($3 - $2) * 1024 / $1 }' "$WORK/idle.tsv"
+        echo
+    fi
+    echo "| Transfers | Connections | File size | Time | Throughput | Peak memory of the gateway | Per connection |"
+    echo "|---|---|---|---|---|---|---|"
+    awk -F'\t' '{
+        printf "| %s | %d | %d MiB | %s s | %d MiB/s | %d MiB | %.1f MiB |\n", $1, $2, $3, $4, $5, $7, ($7 - $6) / $2
+    }' "$WORK/results.tsv"
+    echo
+    echo "Peak memory is the peak resident set size (VmHWM) of the gateway process, which is started anew for each row. Per connection is that peak less the $(awk -F'\t' 'NR == 1 { print $6 }' "$WORK/results.tsv") MiB of an idle gateway, divided by the connections."
+} > "$WORK/report.md"
+cat "$WORK/report.md"
+echo "report: $WORK/report.md"

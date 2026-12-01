@@ -139,6 +139,81 @@ func TestReaderTransferError(t *testing.T) {
 	}
 }
 
+// The buffer of an open file stays within its bound whatever the pattern
+// of reads: sequential, out of order, skipping ahead as far as is served
+// from the same stream, and seeking.
+func TestReaderBufferIsBounded(t *testing.T) {
+	const size = 64 * 1024 * 1024
+	r, api := newTestReader(t, size)
+	defer r.Close()
+	buf := make([]byte, 32*1024)
+	check := func(what string, off int64) {
+		t.Helper()
+		if _, err := r.ReadAt(buf, off); err != nil {
+			t.Fatalf("%s: ReadAt(offset=%d): %v", what, off, err)
+		}
+		if !bytes.Equal(buf, api.data[off:off+int64(len(buf))]) {
+			t.Fatalf("%s: data read at offset %d differs from the object", what, off)
+		}
+		if c := cap(r.buf); c > maxReadBuffer {
+			t.Fatalf("%s: the buffer has %d bytes of capacity after a read at offset %d, want at most %d", what, c, off, maxReadBuffer)
+		}
+	}
+	var off int64
+	for ; off < 10*1024*1024; off += int64(len(buf)) {
+		check("sequential", off)
+	}
+	// Skips ahead of just under the limit, each after the buffer has
+	// filled up again.
+	for range 4 {
+		off += readSkipLimit - 1
+		check("skip ahead", off)
+		for range 150 {
+			off += int64(len(buf))
+			check("after a skip", off)
+		}
+	}
+	gets := api.gets
+	check("seek back", 1000)
+	check("seek ahead", size-int64(len(buf)))
+	if api.gets != gets+2 {
+		t.Errorf("GetObject was called %d times for two seeks, want 2", api.gets-gets)
+	}
+	if gets != 1 {
+		t.Errorf("GetObject was called %d times for sequential reads and skips, want 1", gets)
+	}
+}
+
+// A request larger than the window that begins in what is buffered and
+// ends beyond it is served whole.
+func TestReaderLargeRequestAcrossTheBuffer(t *testing.T) {
+	const size = 32 * 1024 * 1024
+	r, api := newTestReader(t, size)
+	defer r.Close()
+	small := make([]byte, 32*1024)
+	// fill the buffer to its usual size
+	var off int64
+	for ; off < 7*1024*1024; off += int64(len(small)) {
+		if _, err := r.ReadAt(small, off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 8 MiB from 5 MiB before the end of what is buffered: more than the
+	// buffer has room for, so room is made, and not at the cost of the
+	// 5 MiB the request begins with
+	large := make([]byte, 8*1024*1024)
+	start := off - 5*1024*1024
+	if _, err := r.ReadAt(large, start); err != nil {
+		t.Fatalf("ReadAt(offset=%d, %d bytes): %v", start, len(large), err)
+	}
+	if !bytes.Equal(large, api.data[start:start+int64(len(large))]) {
+		t.Error("data of the large request differs from the object")
+	}
+	if api.gets != 1 {
+		t.Errorf("GetObject was called %d times, want 1", api.gets)
+	}
+}
+
 func TestReaderEmpty(t *testing.T) {
 	r, api := newTestReader(t, 0)
 	defer r.Close()

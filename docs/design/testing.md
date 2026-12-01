@@ -7,6 +7,7 @@
 | Unit tests | Path resolver, upload reordering and part assembly, read window | No |
 | Integration tests | A real `sssftp.Server` on a local port, driven by the `github.com/pkg/sftp` client, against an S3-compatible server | Yes |
 | Client compatibility run | The reference server, driven by real SFTP client programs. See [below](#client-compatibility-run) | Yes |
+| Load test | Throughput and memory of the reference server under many transfers at once (`bench/run.sh`). Run by hand; a run is written up in [load-test.md](../load-test.md) | Yes |
 
 The upload logic is tested mostly at the unit level with a fake S3 API, because out-of-order and limit cases are hard to produce reliably through a real client.
 
