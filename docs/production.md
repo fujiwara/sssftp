@@ -1,0 +1,212 @@
+# Writing a production server with sssftp
+
+sssftp is a library. The reference server in `cmd/sssftp` is for trying it out; a service that offers SFTP to its own users writes its own server, a small program that plugs the service's user database into the library and sets the limits its instances can carry. This guide is for whoever writes that program.
+
+It says what to do and points to the design documents for why. The code here is compiled with the tests, in [example_test.go](../example_test.go).
+
+## What the program has to provide
+
+| | What | Where it goes |
+|---|---|---|
+| Required | Who may log in, and the S3 credentials they get | `Server.PublicKeyAuthenticator`, `Server.PasswordAuthenticator` |
+| Required | A host key that is the same on every instance | `Server.HostKeys` |
+| Required | Limits that fit the memory of an instance | `Server.MaxConnections`, `Server.MaxUploads`, and the tenant's limits in the `Session` |
+| Recommended | A limit on failed logins | `Server.AuthLimiter` |
+| Recommended | An audit log | `Server.EventHook` |
+| Recommended | Metrics and traces | `Server.Observer`, `Server.ConfigureS3` |
+| Recommended | A shutdown that lets transfers finish | `Server.Shutdown` |
+
+Everything else has a default that is meant for production: the SSH algorithms, the timeouts of calls to S3, 32 open files per connection, 10 sessions per connection, an idle timeout of 30 minutes, a handshake timeout of 2 minutes.
+
+## Authentication
+
+The gateway has no credentials of its own. Every user works on the storage service with credentials that are theirs, and it is the storage service that decides what they may read and write. The authenticator's job is to say who may log in and to hand over those credentials.
+
+```go
+// LookupUser returns the keys a user may log in with and the session they
+// get. It only reads: it is called before the client has proven anything,
+// and several times per connection.
+func (a serviceAuth) LookupUser(ctx context.Context, req *sssftp.AuthRequest) (*sssftp.User, error) {
+	acct, err := a.accounts.Find(ctx, req.User)
+	if err != nil {
+		// The client is told nothing but that the login failed.
+		return nil, fmt.Errorf("%w: %w", sssftp.ErrAuthFailed, err)
+	}
+	return &sssftp.User{
+		PublicKeys: acct.Keys,
+		Session: &sssftp.Session{
+			User:          acct.Name,
+			HomeDirectory: "/" + acct.Bucket,
+			Endpoint:      "https://s3.example.com",
+			Region:        "us-east-1",
+			Credentials: credentials.NewStaticCredentialsProvider(
+				acct.AccessKeyID, acct.SecretAccessKey, acct.SessionToken),
+			Tenant: acct.Tenant,
+			TenantLimits: sssftp.TenantLimits{
+				MaxConnections: acct.MaxConnections,
+				MaxUploads:     acct.MaxUploads,
+				MaxOpenFiles:   acct.MaxOpenFiles,
+			},
+		},
+	}, nil
+}
+```
+
+- **`LookupUser` must not change anything.** It is called before the client has proven that it holds a key, and more than once per connection. Do not count logins in it, do not issue credentials that cost something, and do not log a login. The library verifies the signature; a login that succeeded shows as an `EventLogin`.
+- **`Credentials` is an `aws.CredentialsProvider`.** It is asked whenever the S3 client needs credentials, so a provider that issues short-lived credentials and renews them works, and is better than long-lived keys. Wrap it in `aws.NewCredentialsCache` if issuing is expensive.
+- **The home directory restricts nothing.** It is where a session starts. A user can `cd /` and list every bucket their credentials can list. What a user may reach is decided by their credentials alone, so scope the credentials, not the path.
+- **Password login** is a `PasswordAuthenticator`, which gets the password and returns the `Session`. `AccessKeyAuthenticator` is one that takes an S3 access key ID and secret access key as user name and password; its `Prepare` function is where to set the tenant of the key. With passwords, a user who accepts an unknown host key gives away a secret that can be used again, so publish the fingerprint of the host key.
+- **The context has a deadline.** Authentication has to finish within the handshake timeout (`Server.HandshakeTimeout`, 2 minutes by default), and the context ends with it.
+
+See [design/authentication.md](design/authentication.md).
+
+## Tenants
+
+A service has tenants, and a tenant has users. Without limits per tenant, the users of one tenant can use every upload the server allows and leave nothing for the others.
+
+Return the tenant and its limits in the `Session`, as above. The server counts connections, uploads in progress and open files over all users and connections of the tenant, and refuses what goes past a limit. Limits can differ per tenant, by plan or contract. When they change, new logins are judged by the new values and nothing in use is cut off.
+
+Give every tenant a fraction of `Server.MaxUploads`. Then no tenant can take the instance from the rest.
+
+The counting is per process. A tenant with connections on several instances has its limits on each.
+
+## Sizing an instance
+
+Memory is decided by the transfers in progress, not by the connections. These are measurements of one load test with the defaults ([load-test.md](load-test.md)), on one machine with the storage service next to it. They are what to start from, not bounds: slow clients, a distant storage service, TLS to it and hours of running were not measured.
+
+| | Resident memory |
+|---|---|
+| An upload of a large file | up to about 65 MiB |
+| An upload of a file smaller than a part (8 MiB) | a few times the file |
+| A download | about 20 MiB |
+| A connection that does nothing | 0.2 MiB |
+| The process itself | about 20 MiB |
+
+1. **Set `MaxUploads`** to what the memory of the instance carries, with headroom: for an instance with 4 GiB, 40 uploads come to an estimated 2.6 GiB, which leaves room for downloads, connections, and for the estimate being off. Then run a load that looks like yours against it ([bench/](../bench/README.md)) before relying on the number.
+2. **Set `MaxConnections`**, to a number the instance can hold even if all of them log in: connections that are being authenticated count too.
+3. **Set a memory limit on the process and `GOMEMLIMIT` somewhat below it**, so that the Go runtime collects garbage before the process is killed. With many small files or short connections, also raise `GOGC` (to 400, for example): a gateway with a small heap otherwise spends a third of its processor time collecting.
+4. **Leave `MaxOpenFiles` at 32** unless your clients need more. It is what bounds the memory one connection can hold.
+
+Budget downloads apart from uploads: `MaxUploads` does not limit them, and there is no limit on the downloads of the whole server. A connection can have up to `MaxOpenFiles` files open for reading at about 20 MiB each, so what bounds downloads is the connections times that, and the limits on open files of the tenants. Where downloads are many, it is the tenants' `MaxOpenFiles` that keeps them within the instance.
+
+Files larger than about 78 GiB need larger parts. Let them grow with the file, so that small uploads do not pay for it:
+
+```go
+// 8 MiB for the first 1,000 parts, 64 MiB for the next 4,000, and
+// 512 MiB from there: files of up to 2.7 TiB.
+srv.PartSize, err = sssftp.SteppedPartSize(8<<20,
+	sssftp.PartSizeStep{FromPart: 1001, Size: 64 << 20},
+	sssftp.PartSizeStep{FromPart: 5001, Size: 512 << 20},
+)
+```
+
+An upload holds up to three parts at once, so an upload that has reached parts of 512 MiB holds 1.5 GiB. Count that when choosing `MaxUploads`. See [design/upload.md](design/upload.md).
+
+## The server
+
+```go
+srv := &sssftp.Server{
+	HostKeys:               []ssh.Signer{hostKey},
+	PublicKeyAuthenticator: serviceAuth{accounts: db},
+	Logger:                 logger,
+	EventHook:              auditLog{logger: logger},
+
+	MaxConnections:        2000,
+	MaxConnectionsPerUser: 20,
+	MaxUploads:            40,
+	AuthLimiter:           sssftp.NewMemoryAuthLimiter(10, time.Minute),
+}
+```
+
+- **Host key.** Every instance behind one address must have the same key, or clients see the key change and refuse to connect. Keep it where the service keeps its secrets, and publish its fingerprint. Ed25519 is enough for current clients; add an RSA key if old ones must connect.
+- **`AuthLimiter`.** `MemoryAuthLimiter` counts failed logins per client address in the process. With several instances an attacker gets the allowance on each; implement `AuthLimiter` on a shared store if that matters.
+- **Old clients.** The defaults leave out SHA-1. A client that needs `ssh-rsa` signatures or an old key exchange is refused until the program names those algorithms in `Server.KeyExchanges`, `MACs`, `HostKeyAlgorithms` and `PublicKeyAuthAlgorithms`. See [design/security.md](design/security.md#algorithms).
+
+## Behind a load balancer
+
+A load balancer hides the address of the client: every connection comes from the balancer. The limit on failed logins then counts the balancer, and the audit log names it.
+
+Use the PROXY protocol. The library does not read it itself; `Serve` takes a `net.Listener`, and one that reads the header is enough:
+
+```go
+import "github.com/pires/go-proxyproto"
+
+policy, err := proxyproto.PolicyFromRanges(balancerNetworks, proxyproto.REQUIRE, proxyproto.SKIP)
+// ...
+err = srv.Serve(ctx, &proxyproto.Listener{Listener: l, ConnPolicy: policy})
+```
+
+Believe the header from the balancers only, as this policy does. A header believed from anywhere lets a client choose the address it is counted and logged under. See [design/architecture.md](design/architecture.md#behind-a-load-balancer).
+
+Set the idle timeout of the balancer above `Server.IdleTimeout`, so that it is the gateway that closes idle connections and says so in its log.
+
+## Shutdown and deploys
+
+```go
+ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+defer stop()
+served := make(chan error, 1)
+go func() { served <- srv.Serve(context.Background(), l) }()
+select {
+case err := <-served:
+	logger.Error("serve", "error", err)
+	return
+case <-ctx.Done():
+}
+shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+defer cancel()
+if err := srv.Shutdown(shutdownCtx); err != nil {
+	logger.Warn("closed connections with transfers in progress", "error", err)
+}
+// Serve returns once every connection has ended.
+if err := <-served; err != nil && !errors.Is(err, sssftp.ErrServerClosed) {
+	logger.Error("serve", "error", err)
+}
+```
+
+`Shutdown` stops accepting connections, closes the ones that have no file open, and waits for the others to close their files. A transfer in progress finishes; a new one is refused. When the context ends, what is left is closed and its uploads are aborted. `Serve` returns after that, once the aborts have been answered, which can take up to 30 seconds each when the storage service is slow.
+
+Give it as long as your largest transfers take, and tell the orchestrator to wait longer than that before it kills the process, by a minute or so: the aborts come after the deadline of `Shutdown`, and a process that is killed before they are done leaves the parts it had sent on the storage service, where they are charged for until a lifecycle rule removes them. The client of an upload that is cut off has to send the file again from the start: uploads cannot be resumed.
+
+## Logs, audit and metrics
+
+- **`Logger`** gets diagnostics: refused connections, limits that were reached, failures of the storage service.
+- **`EventHook`** gets one event per login, logout and file operation, with the user, the tenant, the client address, the path, the target of a rename, the bytes, and the error of an operation that failed. It is the record of what users did to files, and it is not complete as an audit of everything that was tried. There is an event for a login that succeeded, and for a read, write, remove, mkdir, rmdir and rename of a file that was opened or attempted; there is none for a failed login, for a connection that a limit refused, for a listing or a stat, or for a file that could not be opened. The event of a read has the bytes that were sent but not an error. Failed logins and refusals are in `Logger`, and every operation with its outcome, the failed ones included, is told to the `Observer`: an audit that needs failed attempts has to take them from there. Setting it replaces the default, which writes the events to `Logger`, so record all of these: `auditLog` in [example_test.go](../example_test.go) does. It is called on the path of the request, so hand events to something that does not block.
+- **`Observer`** is told of connections, logins and operations as they happen. The `otelsftp` package turns that into OpenTelemetry metrics and traces, the calls to S3 included:
+
+```go
+obs, err := otelsftp.NewObserver(otelsftp.WithTracerProvider(tp), otelsftp.WithMeterProvider(mp))
+// ...
+srv.Observer = obs
+srv.ConfigureS3 = obs.ConfigureS3
+```
+
+Worth an alert: operations with the outcome `limit_exceeded` (a limit is too low, or someone is testing it), failed logins, and the memory of the process against its limit. See [design/observability.md](design/observability.md).
+
+## On the storage service
+
+- **Expire incomplete multipart uploads** with a lifecycle rule. The gateway aborts an upload whose connection is lost, but a process that is killed cannot, and the parts it had sent stay and are charged for.
+- **Scope the credentials.** They are the only access control there is.
+- **Timeouts.** A call to S3 that is answered at once (head, list, delete, and the start and the abort of a multipart upload) is given 30 seconds (`S3Timeout`). Calls that carry data or take as long as the object is large have no such bound: reads, the upload of parts, the completion of a multipart upload, and the copy behind a rename. What ends those when they hang is `S3StallTimeout`, which fails a call when no byte has moved on its connection for 5 minutes. A storage service that takes longer than that to complete a large multipart upload or a copy in silence needs a longer one.
+- **An HTTP client of your own removes the stall timeout.** It is built into the HTTP client the library makes. If `ConfigureS3` sets another, nothing ends a stalled transfer unless that client does: give it an equivalent, a deadline on reads and writes of its connections that is renewed while bytes move.
+
+## What to tell your users
+
+- Uploads cannot be resumed or appended to, and a file appears when its upload is complete.
+- Permissions, owners and times cannot be set; requests to set them succeed and do nothing.
+- WinSCP and rclone upload to a temporary name and rename, which here costs a copy on the storage service for every file and fails above 5 GiB. Turning that off is faster and cheaper, with one trade-off to tell users about: a client that closes a file it gave up on, after a canceled transfer or a local read error, then replaces the existing file with an incomplete one. Users who must never lose an existing file to a failed upload should keep the temporary name for files up to 5 GiB, or upload under another name and rename. See [clients.md](clients.md), which has the settings for each client that is tested.
+- Users who come from AWS Transfer Family: [aws-transfer-family.md](aws-transfer-family.md).
+
+## Checklist
+
+- [ ] The authenticator only reads, and returns credentials scoped to the user
+- [ ] The `Session` names the tenant and its limits
+- [ ] One host key on all instances, its fingerprint published
+- [ ] `MaxConnections` and `MaxUploads` set from the memory of an instance
+- [ ] A memory limit on the process, and `GOMEMLIMIT` below it
+- [ ] `AuthLimiter` set
+- [ ] PROXY protocol from the load balancer, trusted from the balancers only
+- [ ] `Shutdown` on SIGTERM, with a grace period that the orchestrator honours
+- [ ] `EventHook` writing the audit log, `Observer` reporting metrics
+- [ ] A lifecycle rule that expires incomplete multipart uploads
+- [ ] Larger parts (`PartSize`) if files above 78 GiB are expected
