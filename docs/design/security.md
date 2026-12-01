@@ -54,7 +54,7 @@ The library implements the strict key exchange extension against the Terrapin at
 
 An open file holds memory for as long as it is open, whether anything moves or not: up to about 24 MiB for a file opened for writing (the part being filled, and data written ahead of it), and up to 9 MiB for one opened for reading. A client does not have to send much to hold it, and a byte now and then keeps the idle timeout away.
 
-So the files a connection may have open are limited, over all its sessions: `MaxOpenFiles`, 32 by default. With it one connection can hold at most about 0.8 GiB, and that only by intent. Without it, one user with a valid account could take all the memory of an instance and with it the service of every other tenant. See [ADR 0030](../ADR/0030-limits-on-open-files-and-uploads.md).
+So the files a connection may have open are limited, over all its sessions: `MaxOpenFiles`, 32 by default. With it and the other defaults, the buffers of one connection come to about 0.8 GiB if it holds 32 uploads without sending them on, and to about 1.3 GiB if all 32 also have parts on their way to S3 (40 MiB each). The process uses more than its buffers, up to about 65 MiB for an upload in the load test, which makes about 2 GiB for such a connection. Larger parts (`Server.PartSize`), more concurrent parts or a larger reorder buffer raise all of this in proportion. It takes intent to get there. Without it, one user with a valid account could take all the memory of an instance and with it the service of every other tenant. See [ADR 0030](../ADR/0030-limits-on-open-files-and-uploads.md).
 
 Sessions are limited for the same reason, and because each has workers of its own.
 

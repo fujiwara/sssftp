@@ -23,7 +23,8 @@ Rejected: a budget in bytes for the buffers of all uploads. It would say what an
 
 ## Consequences
 
-- One connection can hold at most about 0.8 GiB by default, and an instance with `MaxUploads` set has a memory an operator can calculate.
+- One connection is bounded: with the defaults, to about 0.8 GiB of buffers for 32 uploads that are held without being sent on, about 1.3 GiB if all have parts on their way to S3, and about 2 GiB of resident memory by what an upload cost in the load test. Settings that enlarge the buffers of an upload raise it in proportion.
+- An instance with `MaxUploads` set has a memory an operator can calculate.
 - A client that opens more than 32 files at once on one connection fails for the ones past the limit. None of the clients tested does with its defaults; a parallel transfer setting above 32, or an application that keeps many files open on an sshfs mount, would.
 - With `MaxUploads` reached, a legitimate upload is refused. The client sees a failure when it opens the file and has to try again; nothing queues.
 - One connection can use all the uploads of a server, up to its 32 files. `MaxUploads` protects the instance, not the fairness between users.
