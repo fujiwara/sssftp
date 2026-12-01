@@ -37,6 +37,9 @@ type options struct {
 	pathStyle      bool
 	accessKeyLogin bool
 	users          string
+	maxConns       int
+	maxUserConns   int
+	idleTimeout    time.Duration
 	authFailures   int
 	authWindow     time.Duration
 	debug          bool
@@ -54,6 +57,9 @@ func parseOptions(args []string) (*options, error) {
 	fl.BoolVar(&o.pathStyle, "path-style", true, "use path-style S3 addressing for access key login")
 	fl.BoolVar(&o.accessKeyLogin, "access-key-login", true, "accept an S3 access key ID and secret access key as user name and password")
 	fl.StringVar(&o.users, "users", "", "path to a JSON file of users for public key authentication")
+	fl.IntVar(&o.maxConns, "max-connections", 0, "connections served at once; 0 means no limit")
+	fl.IntVar(&o.maxUserConns, "max-connections-per-user", 0, "connections one user may have at once; 0 means no limit")
+	fl.DurationVar(&o.idleTimeout, "idle-timeout", 10*time.Minute, "close a connection with no SFTP request for this long; 0 disables")
 	fl.IntVar(&o.authFailures, "auth-max-failures", 10, "failed authentication attempts allowed per remote address within -auth-failure-window; 0 disables the limit")
 	fl.DurationVar(&o.authWindow, "auth-failure-window", time.Minute, "time window of -auth-max-failures")
 	fl.BoolVar(&o.debug, "debug", false, "enable debug logging, including every SFTP request")
@@ -64,6 +70,12 @@ func parseOptions(args []string) (*options, error) {
 	}
 	if o.logFormat != "text" && o.logFormat != "json" {
 		return nil, fmt.Errorf("invalid -log-format %q: must be text or json", o.logFormat)
+	}
+	if o.maxConns < 0 || o.maxUserConns < 0 {
+		return nil, errors.New("invalid -max-connections or -max-connections-per-user: must not be negative")
+	}
+	if o.idleTimeout < 0 {
+		return nil, fmt.Errorf("invalid -idle-timeout %v: must not be negative", o.idleTimeout)
 	}
 	if o.authFailures < 0 {
 		return nil, fmt.Errorf("invalid -auth-max-failures %d: must not be negative", o.authFailures)
@@ -104,8 +116,11 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	srv := &sssftp.Server{
-		HostKeys: []ssh.Signer{hostKey},
-		Logger:   logger,
+		HostKeys:              []ssh.Signer{hostKey},
+		Logger:                logger,
+		MaxConnections:        o.maxConns,
+		MaxConnectionsPerUser: o.maxUserConns,
+		IdleTimeout:           o.idleTimeout,
 	}
 	if o.authFailures > 0 {
 		srv.AuthLimiter = sssftp.NewMemoryAuthLimiter(o.authFailures, o.authWindow)

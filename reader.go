@@ -35,6 +35,8 @@ type reader struct {
 	size   int64
 	// onClose is called once with the number of bytes served.
 	onClose func(read int64)
+	// act, if set, is told when a read is being served.
+	act *activity
 
 	mu       sync.Mutex
 	body     io.ReadCloser // stream positioned at bufStart+len(buf)
@@ -50,6 +52,7 @@ func newReader(ctx context.Context, client getObjectAPI, bucket, key string, siz
 
 // ReadAt implements io.ReaderAt. It is safe for concurrent use.
 func (r *reader) ReadAt(p []byte, off int64) (int, error) {
+	defer r.act.begin()()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -134,6 +137,7 @@ func (r *reader) reset() {
 
 // Close releases the stream.
 func (r *reader) Close() error {
+	defer r.act.begin()()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/pkg/sftp"
@@ -25,6 +26,10 @@ type fakeUploadAPI struct {
 	puts      int
 	// failPart makes UploadPart of that part number fail.
 	failPart int32
+	// putStarted, if set, is closed when PutObject is called, which then
+	// waits for putRelease to be closed.
+	putStarted chan struct{}
+	putRelease chan struct{}
 }
 
 func newFakeUploadAPI() *fakeUploadAPI {
@@ -32,6 +37,10 @@ func newFakeUploadAPI() *fakeUploadAPI {
 }
 
 func (f *fakeUploadAPI) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
+	if f.putStarted != nil {
+		close(f.putStarted)
+		<-f.putRelease
+	}
 	b, err := io.ReadAll(in.Body)
 	if err != nil {
 		return nil, err
@@ -329,6 +338,50 @@ func TestUploaderConnectionLost(t *testing.T) {
 				t.Errorf("created=%d aborted=%d, want equal", api.created, api.aborted)
 			}
 		})
+	}
+}
+
+// A close that takes long to complete the upload is a request being served,
+// not idleness, so the idle timeout does not cut it off.
+func TestUploaderCloseIsNotIdle(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var clock sync.Mutex
+	act := newActivity()
+	act.now = func() time.Time {
+		clock.Lock()
+		defer clock.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clock.Lock()
+		defer clock.Unlock()
+		now = now.Add(d)
+	}
+	act.last = now
+
+	api := newFakeUploadAPI()
+	api.putStarted, api.putRelease = make(chan struct{}), make(chan struct{})
+	u := newTestUploader(t, api)
+	u.act = act
+	if _, err := u.WriteAt([]byte("data"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- u.Close() }()
+	<-api.putStarted
+	advance(time.Hour)
+	if idle := act.idleFor(); idle != 0 {
+		t.Errorf("idle for %v while the close is completing the upload, want 0", idle)
+	}
+	close(api.putRelease)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	// Idleness is counted from the end of the close.
+	advance(time.Minute)
+	if idle := act.idleFor(); idle != time.Minute {
+		t.Errorf("idle for %v after the close, want 1m", idle)
 	}
 }
 

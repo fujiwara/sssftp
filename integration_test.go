@@ -558,6 +558,220 @@ func TestAuthLimit(t *testing.T) {
 	})
 }
 
+// eventually retries fn until it returns nil, for what the server does a
+// moment after the client sees a connection end.
+func eventually(t *testing.T, what string, fn func() error) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := fn()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: %v", what, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestConnectionLimits(t *testing.T) {
+	t.Run("in total", func(t *testing.T) {
+		env := setup(t, func(srv *sssftp.Server) { srv.MaxConnections = 2 })
+		first, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Close()
+		second, err := env.dialSSH("alice", ssh.PublicKeys(env.userKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer second.Close()
+		if conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey)); err == nil {
+			conn.Close()
+			t.Error("a connection past the limit was served")
+		}
+		// A slot is free again once a connection has ended.
+		first.Close()
+		eventually(t, "connection after one was closed", func() error {
+			conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+			if err == nil {
+				conn.Close()
+			}
+			return err
+		})
+	})
+
+	t.Run("per user", func(t *testing.T) {
+		env := setup(t, func(srv *sssftp.Server) { srv.MaxConnectionsPerUser = 1 })
+		first := env.client(t)
+		// The second connection of the user authenticates and is then closed.
+		conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+		if err == nil {
+			_, err = sftp.NewClient(conn)
+			conn.Close()
+		}
+		if err == nil {
+			t.Error("a second connection of the user was served")
+		}
+		// Another user is not affected, and neither is the first connection.
+		other, err := env.dialSSH("alice", ssh.PublicKeys(env.userKey))
+		if err != nil {
+			t.Fatalf("connection of another user: %v", err)
+		}
+		other.Close()
+		if _, err := first.ReadDir("/"); err != nil {
+			t.Errorf("the first connection of the user: %v", err)
+		}
+	})
+}
+
+func TestIdleTimeout(t *testing.T) {
+	const timeout = 500 * time.Millisecond
+	env := setup(t, func(srv *sssftp.Server) { srv.IdleTimeout = timeout })
+
+	t.Run("an idle connection is closed", func(t *testing.T) {
+		c := env.client(t)
+		closed := make(chan struct{})
+		go func() {
+			c.Wait()
+			close(closed)
+		}()
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("an idle connection was not closed")
+		}
+	})
+
+	t.Run("a connection in use is kept", func(t *testing.T) {
+		c := env.client(t)
+		// Requests more often than the timeout, for several timeouts.
+		for range 15 {
+			if _, err := c.Stat("/"); err != nil {
+				t.Fatalf("a connection in use was closed: %v", err)
+			}
+			time.Sleep(timeout / 5)
+		}
+	})
+
+	t.Run("path lookups are requests too", func(t *testing.T) {
+		c := env.client(t)
+		// REALPATH is answered without touching S3, and still keeps the
+		// connection from being idle.
+		for range 15 {
+			if _, err := c.RealPath("."); err != nil {
+				t.Fatalf("a connection in use was closed: %v", err)
+			}
+			time.Sleep(timeout / 5)
+		}
+	})
+
+	t.Run("an open file without requests is idle", func(t *testing.T) {
+		c := env.client(t)
+		f, err := c.Create(env.path("stalled.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		closed := make(chan struct{})
+		go func() {
+			c.Wait()
+			close(closed)
+		}()
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a connection with a stalled upload was not closed")
+		}
+		// The upload was aborted with the connection.
+		eventually(t, "write event of the stalled upload", func() error {
+			if len(env.events.find(sssftp.EventWrite, env.path("stalled.bin"))) == 0 {
+				return errors.New("no write event yet")
+			}
+			return nil
+		})
+		if env.objectExists(t, "stalled.bin") {
+			t.Error("an object was stored by a stalled upload")
+		}
+	})
+}
+
+// stalledAuthenticator is a PasswordAuthenticator that does not answer
+// until its context is done, as one waiting for a service that hangs.
+type stalledAuthenticator struct {
+	done chan error
+}
+
+func (a stalledAuthenticator) AuthenticatePassword(ctx context.Context, _ *sssftp.AuthRequest, _ string) (*sssftp.Session, error) {
+	<-ctx.Done()
+	a.done <- ctx.Err()
+	return nil, ctx.Err()
+}
+
+// The handshake timeout also ends an authenticator that does not answer.
+func TestHandshakeTimeoutOfAuthenticator(t *testing.T) {
+	auth := stalledAuthenticator{done: make(chan error, 1)}
+	env := setup(t, func(srv *sssftp.Server) {
+		srv.HandshakeTimeout = 300 * time.Millisecond
+		srv.MaxConnections = 1
+		srv.PasswordAuthenticator = auth
+	})
+	start := time.Now()
+	if conn, err := env.dialSSH("someone", ssh.Password("secret")); err == nil {
+		conn.Close()
+		t.Fatal("login through a stalled authenticator succeeded")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("the connection was closed after %v", elapsed)
+	}
+	select {
+	case err := <-auth.done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the authenticator's context ended with %v, want a deadline", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the authenticator's context was not canceled")
+	}
+	// Its slot is free again.
+	eventually(t, "connection after the stalled one was closed", func() error {
+		c, err := env.dialSSH("alice", ssh.PublicKeys(env.userKey))
+		if err == nil {
+			c.Close()
+		}
+		return err
+	})
+}
+
+func TestHandshakeTimeout(t *testing.T) {
+	env := setup(t, func(srv *sssftp.Server) {
+		srv.HandshakeTimeout = 300 * time.Millisecond
+		srv.MaxConnections = 1
+	})
+	// A client that connects and says nothing.
+	conn, err := net.Dial("tcp", env.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	// The server sends its version line and then closes the connection.
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Fatalf("the silent connection was not closed by the server: %v", err)
+	}
+	// Its slot is free again.
+	eventually(t, "connection after the silent one was closed", func() error {
+		c, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+		if err == nil {
+			c.Close()
+		}
+		return err
+	})
+}
+
 func TestFiles(t *testing.T) {
 	env := setup(t)
 	c := env.client(t)

@@ -1,0 +1,108 @@
+package sssftp
+
+import (
+	"sync"
+	"time"
+)
+
+// DefaultHandshakeTimeout is how long a connection may take to complete the
+// SSH handshake, authentication included.
+const DefaultHandshakeTimeout = 2 * time.Minute
+
+// connLimits counts the connections of a Server against its limits.
+// The zero value is ready to use.
+type connLimits struct {
+	mu     sync.Mutex
+	total  int
+	byUser map[string]int
+}
+
+// acquire takes a slot for a new connection. It reports false when max
+// connections are open already. A max of zero means no limit.
+func (l *connLimits) acquire(max int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if max > 0 && l.total >= max {
+		return false
+	}
+	l.total++
+	return true
+}
+
+func (l *connLimits) release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total--
+}
+
+// acquireUser takes a slot for a connection of user. It reports false when
+// the user has max connections already. A max of zero means no limit.
+func (l *connLimits) acquireUser(user string, max int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if max > 0 && l.byUser[user] >= max {
+		return false
+	}
+	if l.byUser == nil {
+		l.byUser = make(map[string]int)
+	}
+	l.byUser[user]++
+	return true
+}
+
+func (l *connLimits) releaseUser(user string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.byUser[user]--
+	if l.byUser[user] <= 0 {
+		delete(l.byUser, user)
+	}
+}
+
+// activity tells whether a connection is idle: nothing is being served,
+// and nothing has been for some time. A nil *activity records nothing.
+type activity struct {
+	now func() time.Time
+
+	// One lock for both fields: read apart, a request that starts between
+	// the two reads would look like a long idle time.
+	mu   sync.Mutex
+	busy int       // requests being served
+	last time.Time // when the last one began or ended
+}
+
+func newActivity() *activity {
+	a := &activity{now: time.Now}
+	a.last = a.now()
+	return a
+}
+
+// begin marks the start of serving a request and returns the function that
+// marks its end. A request that takes long, such as the close that
+// completes a large upload, keeps the connection from being idle.
+func (a *activity) begin() (end func()) {
+	if a == nil {
+		return func() {}
+	}
+	a.mu.Lock()
+	a.busy++
+	a.last = a.now()
+	a.mu.Unlock()
+	return func() {
+		a.mu.Lock()
+		a.last = a.now()
+		a.busy--
+		a.mu.Unlock()
+	}
+}
+
+// idleFor returns how long nothing has been served, or zero while
+// something is.
+func (a *activity) idleFor() time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.busy > 0 {
+		return 0
+	}
+	return a.now().Sub(a.last)
+}

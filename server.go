@@ -33,6 +33,24 @@ type Server struct {
 	// See MemoryAuthLimiter.
 	AuthLimiter AuthLimiter
 
+	// MaxConnections is the number of connections served at once,
+	// connections that have not logged in yet included. Further
+	// connections are closed as they arrive. Zero means no limit.
+	MaxConnections int
+	// MaxConnectionsPerUser is the number of connections one user
+	// (Session.User) may have at once. A further login is closed right
+	// after it authenticates. Zero means no limit.
+	MaxConnectionsPerUser int
+	// IdleTimeout closes a connection on which no SFTP request has been
+	// served for this long. A request that is still being served, such
+	// as the close that completes a large upload, is not idleness. Zero
+	// means connections are never closed for being idle.
+	IdleTimeout time.Duration
+	// HandshakeTimeout is how long a connection may take to complete the
+	// SSH handshake, authentication included. If zero,
+	// DefaultHandshakeTimeout is used.
+	HandshakeTimeout time.Duration
+
 	// EventHook receives login and file operation events.
 	// If nil, events are written to Logger.
 	EventHook EventHook
@@ -46,6 +64,8 @@ type Server struct {
 	// in memory per file being uploaded. If zero, DefaultReorderBufferSize
 	// is used.
 	ReorderBufferSize int
+
+	limits connLimits
 }
 
 // errAuthLimited refuses an authentication attempt because of the
@@ -140,8 +160,9 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 // When ctx is canceled, Serve closes l and all connections, waits for them
 // to finish, and returns nil.
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
-	cfg, err := s.sshConfig(ctx)
-	if err != nil {
+	// Each connection gets a configuration of its own; this one is made
+	// to report a misconfigured Server before listening.
+	if _, err := s.sshConfig(ctx); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -159,22 +180,52 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 			}
 			return err
 		}
-		wg.Go(func() { s.serveConn(ctx, conn, cfg) })
+		wg.Go(func() { s.serveConn(ctx, conn) })
 	}
 }
 
-func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConfig) {
+func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { nc.Close() })
 	defer stop()
 
 	logger := s.logger().With("remote_addr", nc.RemoteAddr().String())
+	if !s.limits.acquire(s.MaxConnections) {
+		logger.WarnContext(ctx, "connection refused: too many connections", "max_connections", s.MaxConnections)
+		nc.Close()
+		return
+	}
+	defer s.limits.release()
+
+	// A connection that does not complete the handshake in time is
+	// closed, so that it does not hold a slot of MaxConnections. The
+	// limiter and the authenticators get the same deadline through their
+	// context: a stalled one must not keep the connection either.
+	handshakeTimeout := s.HandshakeTimeout
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = DefaultHandshakeTimeout
+	}
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancelHandshake()
+	stopHandshakeTimeout := context.AfterFunc(handshakeCtx, func() { nc.Close() })
+	defer stopHandshakeTimeout()
+
 	limiter := s.AuthLimiter
-	if limiter != nil && !limiter.Allow(ctx, &AuthRequest{RemoteAddr: nc.RemoteAddr()}) {
+	if limiter != nil && !limiter.Allow(handshakeCtx, &AuthRequest{RemoteAddr: nc.RemoteAddr()}) {
 		logger.InfoContext(ctx, "connection refused by the authentication limit")
 		nc.Close()
 		return
+	}
+	// record tells the limiter an outcome. It has a deadline of its own:
+	// the handshake's may have passed when a failure is recorded.
+	record := func(user string, success bool) {
+		if limiter == nil {
+			return
+		}
+		recordCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+		defer cancel()
+		limiter.Record(recordCtx, &AuthRequest{User: user, RemoteAddr: nc.RemoteAddr()}, success)
 	}
 
 	// What authentication on this connection came to, for the limiter.
@@ -182,6 +233,11 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 	// behalf, before NewServerConn returns.
 	var user string
 	var publicKeyTried bool
+	cfg, err := s.sshConfig(handshakeCtx)
+	if err != nil {
+		logger.ErrorContext(ctx, "invalid server configuration", "error", err)
+		return
+	}
 	connCfg := *cfg
 	if lookup := cfg.PublicKeyCallback; lookup != nil {
 		// Not every failure reaches AuthLogCallback: the handshake ends at
@@ -199,25 +255,30 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 			return
 		}
 		logger.InfoContext(ctx, "authentication attempt failed", "user", meta.User(), "method", method)
-		if method == "password" && limiter != nil {
-			limiter.Record(ctx, &AuthRequest{User: meta.User(), RemoteAddr: nc.RemoteAddr()}, false)
+		if method == "password" {
+			record(meta.User(), false)
 		}
 	}
 	conn, chans, reqs, err := ssh.NewServerConn(nc, &connCfg)
+	// Stopped before the handshake context is canceled, which would
+	// otherwise close the connection that has just logged in.
+	if !stopHandshakeTimeout() && err == nil {
+		// the timeout fired as the handshake completed
+		conn.Close()
+		return
+	}
 	if err != nil {
 		logger.DebugContext(ctx, "ssh handshake failed", "error", err)
 		// A client may offer several keys before the right one, so
 		// public key attempts count as one failure, and only when the
 		// connection ends without a login.
-		if limiter != nil && publicKeyTried {
-			limiter.Record(ctx, &AuthRequest{User: user, RemoteAddr: nc.RemoteAddr()}, false)
+		if publicKeyTried {
+			record(user, false)
 		}
 		return
 	}
 	defer conn.Close()
-	if limiter != nil {
-		limiter.Record(ctx, &AuthRequest{User: conn.User(), RemoteAddr: nc.RemoteAddr()}, true)
-	}
+	record(conn.User(), true)
 	sess, ok := conn.Permissions.ExtraData[sessionKey{}].(*Session)
 	if !ok {
 		logger.ErrorContext(ctx, "no session after authentication")
@@ -227,6 +288,12 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 	if user == "" {
 		user = conn.User()
 	}
+	if !s.limits.acquireUser(user, s.MaxConnectionsPerUser) {
+		logger.WarnContext(ctx, "connection refused: too many connections of the user",
+			"user", user, "max_connections_per_user", s.MaxConnectionsPerUser)
+		return
+	}
+	defer s.limits.releaseUser(user)
 	hook := s.eventHook()
 	emit := func(ev *Event) {
 		ev.Time = time.Now()
@@ -246,8 +313,12 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 		uploadCfg: s.uploadConfig(),
 		emit:      emit,
 		logger:    logger.With("user", user),
+		home:      cleanPath(sess.HomeDirectory),
 	}
-	home := cleanPath(sess.HomeDirectory)
+	if s.IdleTimeout > 0 {
+		h.act = newActivity()
+		go s.closeWhenIdle(ctx, logger.With("user", user), nc, h.act)
+	}
 
 	go ssh.DiscardRequests(reqs)
 	var wg sync.WaitGroup
@@ -262,12 +333,33 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 			logger.DebugContext(ctx, "failed to accept channel", "error", err)
 			continue
 		}
-		wg.Go(func() { s.serveSession(ctx, logger, ch, chReqs, h, home) })
+		wg.Go(func() { s.serveSession(ctx, logger, ch, chReqs, h) })
+	}
+}
+
+// closeWhenIdle closes nc once nothing has been served on it for
+// IdleTimeout. It returns when ctx, the context of the connection, is done.
+func (s *Server) closeWhenIdle(ctx context.Context, logger *slog.Logger, nc net.Conn, act *activity) {
+	// Checked a few times per timeout, so a connection is closed at most
+	// a quarter of the timeout late.
+	ticker := time.NewTicker(max(s.IdleTimeout/4, time.Millisecond))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if act.idleFor() >= s.IdleTimeout {
+				logger.InfoContext(ctx, "closing an idle connection", "idle_timeout", s.IdleTimeout.String())
+				nc.Close()
+				return
+			}
+		}
 	}
 }
 
 // serveSession serves one session channel. Only the sftp subsystem is allowed.
-func (s *Server) serveSession(ctx context.Context, logger *slog.Logger, ch ssh.Channel, reqs <-chan *ssh.Request, h *handler, home string) {
+func (s *Server) serveSession(ctx context.Context, logger *slog.Logger, ch ssh.Channel, reqs <-chan *ssh.Request, h *handler) {
 	defer ch.Close()
 	for req := range reqs {
 		if req.Type != "subsystem" || !isSFTPSubsystem(req.Payload) {
@@ -280,7 +372,7 @@ func (s *Server) serveSession(ctx context.Context, logger *slog.Logger, ch ssh.C
 			req.Reply(true, nil)
 		}
 		go ssh.DiscardRequests(reqs)
-		srv := sftp.NewRequestServer(ch, h.handlers(), sftp.WithStartDirectory(home))
+		srv := sftp.NewRequestServer(ch, h.handlers(), sftp.WithStartDirectory(h.home))
 		status := uint32(0)
 		if err := srv.Serve(); err != nil && !errors.Is(err, io.EOF) {
 			logger.DebugContext(ctx, "sftp session ended", "error", err)

@@ -30,6 +30,11 @@ type handler struct {
 	uploadCfg uploadConfig
 	emit      func(ev *Event)
 	logger    *slog.Logger
+	// act, if set, is told when a request is being served, for the idle
+	// timeout.
+	act *activity
+	// home is the directory relative paths start at.
+	home string
 
 	// uploads are the files being written on this connection. Their
 	// objects do not exist in S3 until they are closed, but clients stat a
@@ -79,7 +84,8 @@ var (
 	_ sftp.FileReader           = (*handler)(nil)
 	_ sftp.FileWriter           = (*handler)(nil)
 	_ sftp.PosixRenameFileCmder = (*handler)(nil)
-	_ sftp.FileLister           = (*handler)(nil)
+	_ sftp.RealPathFileLister   = (*handler)(nil)
+	_ sftp.StatVFSFileCmder     = (*handler)(nil)
 )
 
 func (h *handler) handlers() sftp.Handlers {
@@ -155,6 +161,7 @@ func (h *handler) stat(ctx context.Context, loc location) (*fileInfo, error) {
 // Fileread implements sftp.FileReader.
 func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	h.logRequest(req)
+	defer h.act.begin()()
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
@@ -163,9 +170,11 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	if err != nil {
 		return nil, sftpError(err)
 	}
-	return newReader(h.ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64) {
+	r := newReader(h.ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64) {
 		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n})
-	}), nil
+	})
+	r.act = h.act
+	return r, nil
 }
 
 // Filewrite implements sftp.FileWriter.
@@ -174,6 +183,7 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 // for both reading and writing are accepted, but can only be written.
 func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 	h.logRequest(req)
+	defer h.act.begin()()
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
@@ -193,6 +203,7 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 		h.removeUpload(loc, u)
 		h.emit(&Event{Type: EventWrite, Path: loc.String(), Bytes: n, Err: err})
 	})
+	u.act = h.act
 	h.addUpload(loc, u)
 	return u, nil
 }
@@ -200,6 +211,7 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 // Filecmd implements sftp.FileCmder.
 func (h *handler) Filecmd(req *sftp.Request) error {
 	h.logRequest(req)
+	defer h.act.begin()()
 	ctx := req.Context()
 	switch req.Method {
 	case "Setstat":
@@ -222,9 +234,20 @@ func (h *handler) Filecmd(req *sftp.Request) error {
 	return unsupported(req.Method)
 }
 
+// StatVFS implements sftp.StatVFSFileCmder. A bucket has no size or free
+// space to report, so the request is refused, as the SFTP library does
+// without this method; it is here so that these requests count for the
+// idle timeout.
+func (h *handler) StatVFS(req *sftp.Request) (*sftp.StatVFS, error) {
+	h.logRequest(req)
+	defer h.act.begin()()
+	return nil, unsupported("statvfs")
+}
+
 // PosixRename implements sftp.PosixRenameFileCmder.
 func (h *handler) PosixRename(req *sftp.Request) error {
 	h.logRequest(req)
+	defer h.act.begin()()
 	return h.rename(req.Context(), req, true)
 }
 
@@ -370,6 +393,7 @@ func (h *handler) rmdir(ctx context.Context, req *sftp.Request) (err error) {
 // Filelist implements sftp.FileLister.
 func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 	h.logRequest(req)
+	defer h.act.begin()()
 	loc, err := h.resolver.Resolve(req.Filepath)
 	if err != nil {
 		return nil, err
@@ -377,7 +401,11 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 	switch req.Method {
 	case "List":
 		if loc.isRoot() {
-			return h.listBuckets(h.ctx)
+			buckets, err := h.listBuckets(h.ctx)
+			if err != nil {
+				return nil, err
+			}
+			return trackedLister{buckets, h.act}, nil
 		}
 		l := &objectLister{ctx: h.ctx, client: h.client, loc: loc}
 		// Load the first page now, to report a missing directory on open.
@@ -387,7 +415,7 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 		if len(l.entries) == 0 && l.done && !loc.isBucket() && !l.sawMarker {
 			return nil, sftp.ErrSSHFxNoSuchFile
 		}
-		return l, nil
+		return trackedLister{l, h.act}, nil
 	case "Stat":
 		info, err := h.stat(req.Context(), loc)
 		if err != nil {
@@ -414,6 +442,35 @@ func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
 			return entries, nil
 		}
 	}
+}
+
+// trackedLister tells act when a page of a listing is being served, and
+// when the listing is closed.
+type trackedLister struct {
+	sftp.ListerAt
+	act *activity
+}
+
+func (l trackedLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
+	defer l.act.begin()()
+	return l.ListerAt.ListAt(dst, offset)
+}
+
+// Close is called when the client closes the directory handle.
+func (l trackedLister) Close() error {
+	l.act.begin()()
+	return nil
+}
+
+// RealPath implements sftp.RealPathFileLister. It resolves a path against
+// the home directory as the SFTP library does without it; it is here so
+// that these requests count for the idle timeout.
+func (h *handler) RealPath(p string) (string, error) {
+	defer h.act.begin()()
+	if !path.IsAbs(p) {
+		p = path.Join(h.home, p)
+	}
+	return cleanPath(p), nil
 }
 
 // staticLister lists a fixed set of entries.

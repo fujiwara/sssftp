@@ -47,6 +47,14 @@ This is how sshfs works with any server. It matters more here because
 the object does not exist at all until the close. The compatibility run
 waits for the object after each write through sshfs.
 
+## Idle connections
+
+A deployment can close a connection on which no SFTP request has been
+served for some time (ten minutes in the reference server). SSH keepalive
+messages, such as OpenSSH's `ServerAliveInterval`, do not count as
+requests. A mount or a session left idle is therefore disconnected; sshfs
+reconnects with `-o reconnect`.
+
 ## What clients do that the gateway had to allow for
 
 These are not things to configure. They are why the gateway behaves as it
