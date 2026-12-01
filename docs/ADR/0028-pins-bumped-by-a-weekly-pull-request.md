@@ -15,12 +15,12 @@ Add `clients/bump.sh`, which moves every pin to the latest release, and a weekly
 
 Hold a release back for a week before it is taken.
 
-The workflow does not merge. A pull request opened with the workflow's token does not start other workflows, so a person approves its checks and merges it when the `test` and `clients` runs have passed.
+The workflow does not merge. A pull request opened or updated with the workflow's token does not start other workflows, so a person starts its checks after each update, by approving the workflows on the pull request if it offers that or else by closing and reopening it, and merges it when the `test` and `clients` runs have passed.
 
 ## Consequences
 
 - A new release of a client is tested within about two weeks of its publication, and what it breaks shows in a pull request, not on the main branch.
-- Merging stays a person's decision, at the cost of a click to start the checks.
+- Merging stays a person's decision, at the cost of starting the checks by hand after each update. A token of a GitHub App would start them without that, and would be one more secret to keep.
 - The week of delay is some protection against a release that is withdrawn or malicious. It is no guarantee.
 - WinSCP has no published checksum. The script pins what the download site serves on the day of the bump, which the pull request shows.
 - sshfs and psftp are not pinned and not bumped: they follow the runner image.

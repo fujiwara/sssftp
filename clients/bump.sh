@@ -68,10 +68,17 @@ bump_pypi lib/paramiko_client.py paramiko "$(pypi_settled paramiko)"
 # under, and the SHA-256 beside it. Two definitions use it.
 echo "==> winscp"
 old_version=$(grep -oE 'WinSCP/[0-9.]+/' defs/winscp.yml | cut -d/ -f2)
-best=$(curl -fsSL https://sourceforge.net/projects/winscp/best_release.json)
-new_version=$(jq -r .release.filename <<<"$best" | cut -d/ -f3)
-released=$(jq -r '.release.date | sub(" "; "T")' <<<"$best")
-if [ "$old_version" != "$new_version" ] && [ "$(newer "$old_version" "$new_version")" = "$new_version" ] && [[ $released < $cutoff ]]; then
+# The newest stable release that is old enough, from the feed of the files
+# of the project, which has a date for each: the latest release alone would
+# hide an older one that is due while the latest is still held back. A beta
+# or a release candidate has a name that is not just a number.
+new_version=$(curl -fsSL 'https://sourceforge.net/projects/winscp/rss?path=/WinSCP' |
+    yq -p xml -o json '.rss.channel.item' |
+    jq -r '.[] | select(.title | test("^/WinSCP/[0-9.]+/WinSCP-[0-9.]+-Portable\\.zip$"))
+           | "\(.pubDate | strptime("%a, %d %b %Y %H:%M:%S UT") | mktime | strftime("%Y-%m-%dT%H:%M:%S")) \(.title | split("/")[2])"' |
+    settled)
+[ -n "$new_version" ] || { echo "no release of WinSCP found" >&2; exit 1; }
+if [ "$old_version" != "$new_version" ] && [ "$(newer "$old_version" "$new_version")" = "$new_version" ]; then
     # SourceForge publishes no SHA-256: this pins what it serves today
     sum=$(curl -fsSL "https://sourceforge.net/projects/winscp/files/WinSCP/$new_version/WinSCP-$new_version-Portable.zip/download" | sha256sum | cut -d' ' -f1)
     for def in defs/winscp.yml defs/winscp-direct.yml; do

@@ -1,8 +1,9 @@
 # Weekly bump of the pins of the client compatibility run and of the test
 # backends (clients/bump.sh). The bump becomes one pull request on a fixed
 # branch, rewritten each week until it is merged. A pull request this
-# workflow's token opens starts no workflow by itself: its checks wait for
-# a person to approve them on the pull request, which the body says.
+# workflow's token opens or updates starts no workflow by itself: a person
+# starts its checks, by approving them on the pull request if it offers
+# that, or else by closing and reopening it, which the body says.
 name: clients-bump
 on:
   schedule:
@@ -53,7 +54,7 @@ jobs:
           {
             echo "Bumps the pins of the client compatibility run and of the test backends (\`clients/bump.sh\`)."
             echo
-            echo "The checks wait for approval: start them with the button on this pull request, and merge once the \`test\` and \`clients\` runs have passed."
+            echo "The checks do not start by themselves after an update by this workflow. Start them by approving the workflows on this pull request if it offers that, or else by closing and reopening it, and merge once the \`test\` and \`clients\` runs have passed."
             echo
             echo '```'
             cat "$RUNNER_TEMP/bump.log"

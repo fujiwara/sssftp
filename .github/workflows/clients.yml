@@ -13,6 +13,8 @@ on:
   pull_request:
     paths:
       - clients/**
+      # the backends of the run are pinned there
+      - mise.toml
       - .github/workflows/clients.yml
 
 permissions:

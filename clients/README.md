@@ -71,9 +71,13 @@ pins outside it too): one that is withdrawn or tampered with is usually
 found within days. A pin is never moved back.
 
 The weekly `clients-bump` workflow runs the script and opens a pull
-request, or updates the one it opened before. The checks of a pull request
-that a workflow opened wait for a person: approve them there, and merge
-once the `test` and `clients` runs have passed.
+request, or updates the one it opened before. A pull request that a
+workflow opens or updates with its own token does not start other
+workflows, so a person starts its checks after each update: by approving
+the workflows on the pull request if it offers that, or else by closing
+and reopening it. Merge once the `test` and `clients` runs have passed. A
+bump of a backend alone runs the client run too: `mise.toml` is among the
+paths that start it.
 
 ## Logins
 
