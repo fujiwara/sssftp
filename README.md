@@ -154,6 +154,8 @@ $ ./bench/run.sh         # load test: throughput and memory under many transfers
 
 [docs/load-test.md](docs/load-test.md) has the result of a load test and what memory to plan for.
 
+[docs/aws-transfer-family.md](docs/aws-transfer-family.md) compares sssftp with AWS Transfer Family, for those who come from it.
+
 ## LICENSE
 
 MIT

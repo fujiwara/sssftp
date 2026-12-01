@@ -2617,3 +2617,43 @@ func TestInterruptedUpload(t *testing.T) {
 		})
 	}
 }
+
+// A client that sends one file over two connections, each writing its part
+// of the file at its offset, does not get a file: the gateway cannot join
+// what two handles write. It must fail where the client sees it, and must
+// not store a mixture.
+func TestUploadSplitOverConnections(t *testing.T) {
+	env := setup(t)
+	first, second := env.client(t), env.client(t)
+	p := env.path("split.bin")
+	data := randomData(t, 2<<20)
+	half := len(data) / 2
+
+	open := func(c *sftp.Client) *sftp.File {
+		t.Helper()
+		f, err := c.OpenFile(p, os.O_WRONLY|os.O_CREATE)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	a, b := open(first), open(second)
+	if _, err := a.WriteAt(data[:half], 0); err != nil {
+		t.Fatalf("the part at the start: %v", err)
+	}
+	// The part that does not start at the beginning of the file is
+	// refused, when it is written or at the latest when it is closed.
+	_, writeErr := b.WriteAt(data[half:], int64(half))
+	closeErr := b.Close()
+	if writeErr == nil && closeErr == nil {
+		t.Error("the part at an offset was written and closed without an error")
+	}
+	if err := a.Close(); err != nil {
+		t.Fatalf("closing the part at the start: %v", err)
+	}
+	// What is stored is what the handle that started at the beginning
+	// wrote, and nothing of the other.
+	if got := getFile(t, first, p); !bytes.Equal(got, data[:half]) {
+		t.Errorf("the object has %d bytes that are not the first part of %d bytes", len(got), half)
+	}
+}
