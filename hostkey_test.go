@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -81,6 +82,36 @@ func (s plainSigner) PublicKey() ssh.PublicKey { return s.inner.PublicKey() }
 
 func (s plainSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
 	return s.inner.Sign(rand, data)
+}
+
+func TestSplitCertType(t *testing.T) {
+	for _, tc := range []struct{ keyType, format, suffix string }{
+		{ssh.KeyAlgoED25519, "ssh-ed25519", ""},
+		{ssh.KeyAlgoRSA, "ssh-rsa", ""},
+		{ssh.CertAlgoED25519v01, "ssh-ed25519", "-cert-v01@openssh.com"},
+		{ssh.CertAlgoRSAv01, "ssh-rsa", "-cert-v01@openssh.com"},
+		{ssh.CertAlgoECDSA256v01, "ecdsa-sha2-nistp256", "-cert-v01@openssh.com"},
+		// ML-DSA certificates are named by another authority.
+		{ssh.KeyAlgoMLDSA65, "ssh-mldsa-65", ""},
+		{ssh.CertAlgoMLDSA65v01Go, "ssh-mldsa-65", "-cert-v01@golang.org"},
+	} {
+		format, suffix := splitCertType(tc.keyType)
+		if format != tc.format || suffix != tc.suffix {
+			t.Errorf("splitCertType(%q) = %q, %q, want %q, %q", tc.keyType, format, suffix, tc.format, tc.suffix)
+		}
+		// A signature of the key is offered under the name of its type.
+		if format+suffix != tc.keyType {
+			t.Errorf("splitCertType(%q) does not join back to the type", tc.keyType)
+		}
+	}
+	// Every certificate algorithm the library has is recognized as one.
+	all := append(ssh.SupportedAlgorithms().HostKeys, ssh.InsecureAlgorithms().HostKeys...)
+	for _, name := range all {
+		_, suffix := splitCertType(name)
+		if isCert := strings.Contains(name, "cert"); isCert != (suffix != "") {
+			t.Errorf("splitCertType(%q) has suffix %q", name, suffix)
+		}
+	}
 }
 
 func TestRestrictHostKey(t *testing.T) {

@@ -158,9 +158,16 @@ func (s *Server) algorithms() (ssh.Algorithms, error) {
 	return a, nil
 }
 
-// certSuffix ends the name of a certificate key type, and of the host key
-// algorithms a certificate is offered with.
-const certSuffix = "-cert-v01@openssh.com"
+// splitCertType splits the name of a key type into the format of the key
+// and, for a certificate, the suffix that its type and the host key
+// algorithms it is offered with end in: "-cert-v01@openssh.com" for most,
+// "-cert-v01@golang.org" for ML-DSA. The suffix is empty for a plain key.
+func splitCertType(keyType string) (format, suffix string) {
+	if i := strings.Index(keyType, "-cert-v01@"); i >= 0 {
+		return keyType[:i], keyType[i:]
+	}
+	return keyType, ""
+}
 
 // restrictHostKey returns key limited to the host key algorithms in
 // allowed. The library would offer every algorithm a key can sign with,
@@ -172,12 +179,8 @@ const certSuffix = "-cert-v01@openssh.com"
 // and allowed is matched by what the signature is offered as.
 func restrictHostKey(key ssh.Signer, allowed []string) (ssh.Signer, error) {
 	keyType := key.PublicKey().Type()
-	offeredAs := func(signature string) string {
-		if strings.HasSuffix(keyType, certSuffix) {
-			return signature + certSuffix
-		}
-		return signature
-	}
+	format, certSuffix := splitCertType(keyType)
+	offeredAs := func(signature string) string { return signature + certSuffix }
 	noneAllowed := fmt.Errorf("sssftp: the host key of type %s has no allowed signature algorithm", keyType)
 
 	signer, ok := key.(ssh.AlgorithmSigner)
@@ -195,7 +198,6 @@ func restrictHostKey(key ssh.Signer, allowed []string) (ssh.Signer, error) {
 	if multi, ok := key.(ssh.MultiAlgorithmSigner); ok {
 		signatures = multi.Algorithms()
 	} else {
-		format := strings.TrimSuffix(keyType, certSuffix)
 		signatures = []string{format}
 		if format == ssh.KeyAlgoRSA {
 			signatures = []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSA}
