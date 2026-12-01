@@ -143,6 +143,17 @@ no matching algorithm was found. A
 deployment can offer them again (`-legacy-algorithms` in the reference
 server). RSA keys themselves are not affected: they sign with SHA-2.
 
+## Many files at once
+
+A connection may have 32 files and directories open at once by default.
+The clients above open a few: rclone four with its default of
+`--transfers 4`. A client told to do more in parallel than the server
+allows, or a program that keeps many files open on an sshfs mount, gets a
+failure for the opens past the limit ("too many open files on this
+connection"). A deployment can also limit the uploads of the whole
+server; an upload past that fails when its file is opened, with "too many
+uploads in progress on the server", and can be tried again.
+
 ## Idle connections
 
 A deployment can close a connection on which no SFTP request has been

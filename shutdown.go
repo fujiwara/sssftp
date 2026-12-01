@@ -22,6 +22,10 @@ type connState struct {
 	// in the handshake, the S3 calls of a request.
 	cancel context.CancelFunc
 
+	// maxFiles is the number of handles the connection may have open at
+	// once. Zero or less means no limit.
+	maxFiles int
+
 	mu       sync.Mutex
 	files    int  // open file and directory handles
 	loggedIn bool // the SSH handshake has completed
@@ -50,11 +54,16 @@ const lingerLimit = time.Second
 // is being closed for a shutdown.
 var errShuttingDown = fmt.Errorf("the server is shutting down: %w", sftp.ErrSSHFxFailure)
 
+// errTooManyOpenFiles refuses to open a file or directory on a connection
+// that has as many open as it may.
+var errTooManyOpenFiles = fmt.Errorf("too many open files on this connection: %w", sftp.ErrSSHFxFailure)
+
 // fileOpened counts a file or directory handle the client is opening. The
 // function it returns counts the close of the handle, once however often
-// it is called. On a draining connection it returns errShuttingDown and
-// the handle must not be opened: the transfers in progress are let to
-// finish, and nothing new is started.
+// it is called. It fails, and the handle must not be opened, on a
+// connection that has as many handles open as it may
+// (errTooManyOpenFiles), and on a draining connection (errShuttingDown):
+// the transfers in progress are let to finish, and nothing new is started.
 func (c *connState) fileOpened() (closed func(), err error) {
 	if c == nil {
 		return func() {}, nil
@@ -63,6 +72,9 @@ func (c *connState) fileOpened() (closed func(), err error) {
 	defer c.mu.Unlock()
 	if c.draining {
 		return nil, errShuttingDown
+	}
+	if c.maxFiles > 0 && c.files >= c.maxFiles {
+		return nil, errTooManyOpenFiles
 	}
 	c.files++
 	return sync.OnceFunc(func() {

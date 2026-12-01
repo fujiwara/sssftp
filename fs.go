@@ -3,6 +3,7 @@ package sssftp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -39,6 +40,10 @@ type handler struct {
 	// conn, if set, is told which files and directories are open, for
 	// Shutdown.
 	conn *connState
+	// acquireUpload, if set, takes one of the server's slots for an
+	// upload and returns the function that gives it back, or reports
+	// false when none is left.
+	acquireUpload func() (release func(), ok bool)
 	// observer is told of each operation. user is the user it is told.
 	observer Observer
 	user     string
@@ -119,6 +124,19 @@ var (
 
 func (h *handler) handlers() sftp.Handlers {
 	return sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h}
+}
+
+// errTooManyUploads refuses to open a file for writing while the server has
+// as many uploads in progress as it may.
+var errTooManyUploads = fmt.Errorf("too many uploads in progress on the server: %w", sftp.ErrSSHFxFailure)
+
+// refused logs that an open was refused because of a limit, which an
+// operator wants to know of, and returns err.
+func (h *handler) refused(req *sftp.Request, err error) error {
+	if errors.Is(err, errTooManyOpenFiles) || errors.Is(err, errTooManyUploads) {
+		h.logger.LogAttrs(h.ctx, slog.LevelWarn, "open refused", slog.String("path", req.Filepath), slog.String("error", err.Error()))
+	}
+	return err
 }
 
 // observe tells the observer that an operation begins. It returns the
@@ -243,13 +261,16 @@ func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(erro
 	if err != nil {
 		return nil, err
 	}
-	head, err := h.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &loc.Bucket, Key: &loc.Key})
-	if err != nil {
-		return nil, sftpError(err)
-	}
+	// The handle is counted before S3 is asked, so that an open past the
+	// limit costs nothing there.
 	closed, err := h.conn.fileOpened()
 	if err != nil {
-		return nil, err
+		return nil, h.refused(req, err)
+	}
+	head, err := h.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &loc.Bucket, Key: &loc.Key})
+	if err != nil {
+		closed()
+		return nil, sftpError(err)
 	}
 	r := newReader(ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64, err error) {
 		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n})
@@ -284,22 +305,36 @@ func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(err
 	if req.Pflags().Append {
 		return nil, unsupported("append")
 	}
-	dir, err := h.isDir(ctx, loc)
-	if err != nil {
-		return nil, sftpError(err)
-	}
-	if dir {
-		return nil, failure(loc.String() + " is a directory")
-	}
-	var u *uploader
+	// The handle and the upload are counted before S3 is asked, so that
+	// an open past a limit costs nothing there.
 	closed, err := h.conn.fileOpened()
 	if err != nil {
-		return nil, err
+		return nil, h.refused(req, err)
 	}
+	releaseUpload := func() {}
+	if h.acquireUpload != nil {
+		release, ok := h.acquireUpload()
+		if !ok {
+			closed()
+			return nil, h.refused(req, errTooManyUploads)
+		}
+		releaseUpload = release
+	}
+	dir, err := h.isDir(ctx, loc)
+	if err == nil && dir {
+		err = failure(loc.String() + " is a directory")
+	}
+	if err != nil {
+		releaseUpload()
+		closed()
+		return nil, sftpError(err)
+	}
+	var u *uploader
 	u = newUploader(ctx, h.client, loc.Bucket, loc.Key, h.uploadCfg, func(n int64, err error) {
 		h.removeUpload(loc, u)
 		h.emit(&Event{Type: EventWrite, Path: loc.String(), Bytes: n, Err: err})
 		end(err, n)
+		releaseUpload()
 		// Last: this may close the connection of a server shutting down.
 		closed()
 	})
@@ -554,22 +589,37 @@ func (h *handler) openList(ctx context.Context, req *sftp.Request, closed func(e
 	if err != nil {
 		return nil, err
 	}
+	// The handle is counted before S3 is asked, so that an open past the
+	// limit costs nothing there.
+	handleClosed, err := h.conn.fileOpened()
+	if err != nil {
+		return nil, h.refused(req, err)
+	}
+	l, err := h.list(ctx, loc)
+	if err != nil {
+		handleClosed()
+		return nil, err
+	}
+	return &trackedLister{ListerAt: l, act: h.act, closed: func(err error) {
+		closed(err)
+		handleClosed()
+	}}, nil
+}
+
+// list returns the lister of the directory at loc, with its first page
+// loaded, so that a missing directory is reported when it is opened.
+func (h *handler) list(ctx context.Context, loc location) (sftp.ListerAt, error) {
 	if loc.isRoot() {
-		buckets, err := h.listBuckets(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return h.openLister(buckets, closed)
+		return h.listBuckets(ctx)
 	}
 	l := &objectLister{ctx: ctx, client: h.client, loc: loc}
-	// Load the first page now, to report a missing directory on open.
 	if err := l.fetch(); err != nil {
 		return nil, sftpError(err)
 	}
 	if len(l.entries) == 0 && l.done && !loc.isBucket() && !l.sawMarker {
 		return nil, sftp.ErrSSHFxNoSuchFile
 	}
-	return h.openLister(l, closed)
+	return l, nil
 }
 
 func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
@@ -588,19 +638,6 @@ func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
 			return entries, nil
 		}
 	}
-}
-
-// openLister returns l as an open directory handle. onClose is called when
-// the client closes it, with the first error the listing failed with.
-func (h *handler) openLister(l sftp.ListerAt, onClose func(error)) (sftp.ListerAt, error) {
-	closed, err := h.conn.fileOpened()
-	if err != nil {
-		return nil, err
-	}
-	return &trackedLister{ListerAt: l, act: h.act, closed: func(err error) {
-		onClose(err)
-		closed()
-	}}, nil
 }
 
 // trackedLister is an open directory handle. It tells act when a page of

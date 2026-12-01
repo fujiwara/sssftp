@@ -48,6 +48,18 @@ type Server struct {
 	// (Session.User) may have at once. A further login is closed right
 	// after it authenticates. Zero means no limit.
 	MaxConnectionsPerUser int
+	// MaxOpenFiles is the number of files and directories one connection
+	// may have open at once, over all its sessions. An open past it is
+	// refused. Each file open for writing can hold buffers of tens of
+	// megabytes, and each open for reading up to 9 MiB, so this is what
+	// bounds the memory one connection can take. If zero,
+	// DefaultMaxOpenFiles is used; a negative value means no limit.
+	MaxOpenFiles int
+	// MaxUploads is the number of uploads, files open for writing, in
+	// progress at once on the whole server. An open for writing past it
+	// is refused. With it the memory of the server can be planned as
+	// uploads times the cost of one. Zero means no limit.
+	MaxUploads int
 	// IdleTimeout closes a connection on which no SFTP request has been
 	// served for this long. A request that is still being served, such
 	// as the close that completes a large upload, is not idleness. Zero
@@ -449,7 +461,10 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	defer s.limits.release()
 	observer := s.observer()
 	defer observer.ConnectionOpened(ctx)()
-	state := &connState{cancel: cancel}
+	state := &connState{cancel: cancel, maxFiles: s.MaxOpenFiles}
+	if state.maxFiles == 0 {
+		state.maxFiles = DefaultMaxOpenFiles
+	}
 	if !s.shutdown.addConn(state) {
 		// accepted as the server began to shut down
 		nc.Close()
@@ -585,8 +600,14 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		logger:    logger.With("user", user),
 		home:      cleanPath(sess.HomeDirectory),
 		conn:      state,
-		observer:  observer,
-		user:      user,
+		acquireUpload: func() (release func(), ok bool) {
+			if !s.limits.acquireUpload(s.MaxUploads) {
+				return nil, false
+			}
+			return s.limits.releaseUpload, true
+		},
+		observer: observer,
+		user:     user,
 	}
 	if !s.DisableHomeDirectoryCheck {
 		// In the background: the login is not held up, and not refused.
