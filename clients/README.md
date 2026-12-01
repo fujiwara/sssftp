@@ -33,7 +33,7 @@ requests it sent.
   `teardown` script for a client that needs a config file or a mount). A
   scenario using a verb the client lacks is skipped and reported as such.
 - `own/<client>/*.yml` — scenarios for one client only, for what verbs do
-  not express. There is none yet.
+  not express (sshfs: renaming files the moment they are written).
 - `lib/` — the verbs of clients that need more than one command line: a
   batch or script file, or a library.
 - `bin/` — checks and preparations that go to the backend directly
