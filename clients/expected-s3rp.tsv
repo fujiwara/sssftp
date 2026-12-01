@@ -9,3 +9,4 @@ openssh	resume	gateway: reput opens the file for appending, which is refused
 lftp	resume	gateway: put -c writes from the offset it resumes at, and the close fails on the gap before it
 curl	resume	gateway: -C - writes from the offset it resumes at, and the close fails on the gap before it; curl does not report that and exits with 0
 paramiko	resume	gateway: opening the file for appending is refused
+sshfs	resume	gateway: the file is written from where it ends, and the close fails on the gap before it; the mount closes files in the background, so the program is not told

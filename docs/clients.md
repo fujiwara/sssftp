@@ -91,14 +91,17 @@ each client to resume its upload.
 | Paramiko | a file opened with mode `a` | Fails in the same way |
 | lftp | `put -c` | Fails: "file has a gap (resume and append are not supported)". It writes from where it resumes, and the gateway refuses the file when it is closed |
 | curl | `-C -` | **Exits with 0, and the file is not changed.** It writes from where it resumes like lftp, and does not report that the close failed |
+| sshfs | a program that writes at the end of the file | **The program is told nothing, and the file is not changed.** The mount closes files in the background, so the failure of the close reaches nobody |
 | WinSCP | `put -resume` | Works: it uploads the whole file again |
+| PuTTY `psftp` | `reput` | Works: "restarting at file position 0", it uploads the whole file again |
 
 After a resume that failed, the part that was stored is still there,
 unchanged. The answer in every case is to upload the file again from the
 start.
 
 With curl, do not use `-C -` against the gateway: there is no way to tell
-from its exit code that nothing was uploaded.
+from its exit code that nothing was uploaded. The same goes for programs
+that append to files or continue them through an sshfs mount.
 
 rclone and `scp` have no resume.
 

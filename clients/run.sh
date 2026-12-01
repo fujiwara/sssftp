@@ -61,8 +61,18 @@ export TOOLS=$WORK/tools
 echo "==> installing tools (mise, pinned in mise.toml and clients/mise.toml)"
 mise trust --quiet 2>/dev/null || true
 mise --cd clients trust --quiet 2>/dev/null || true
-mise install
-mise --cd clients install
+# A download or its verification fails now and then; what is installed
+# stays, so another attempt goes on from there.
+mise_install() {
+    for attempt in 1 2 3; do
+        mise "$@" install && return 0
+        echo "mise install failed (attempt $attempt)" >&2
+        sleep 5
+    done
+    return 1
+}
+mise_install
+mise_install --cd clients
 # the tools under test, runn, yq, jq and the root mise.toml's backends
 eval "$(mise --cd clients env --shell bash)"
 export PATH=$ROOT/clients/bin:$PATH
