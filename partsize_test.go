@@ -42,7 +42,6 @@ func TestSteppedPartSize(t *testing.T) {
 		steps []PartSizeStep
 	}{
 		{"a first size below the minimum", MinPartSize - 1, nil},
-		{"a first size above the maximum", MaxPartSize + 1, nil},
 		{"a step size below the minimum", 8 * mib, []PartSizeStep{{100, mib}}},
 		{"a step from part 1", 8 * mib, []PartSizeStep{{1, 16 * mib}}},
 		{"steps out of order", 8 * mib, []PartSizeStep{{500, 16 * mib}, {100, 32 * mib}}},
@@ -63,10 +62,9 @@ func TestMaxUploadSize(t *testing.T) {
 	if want := int64(MaxParts) * DefaultPartSize; max != want {
 		t.Errorf("the largest upload with the default is %d bytes, want %d", max, want)
 	}
-	// The largest object S3 accepts is smaller than the largest parts add
-	// up to; what a PartSizer allows is reported as it is.
-	if max, err := MaxUploadSize(FixedPartSize(MaxPartSize)); err != nil || max != int64(MaxParts)*MaxPartSize {
-		t.Errorf("MaxUploadSize with the largest parts: %d, %v", max, err)
+	// The total does not overflow where int has 32 bits.
+	if max, err := MaxUploadSize(FixedPartSize(gib)); err != nil || max != int64(MaxParts)*gib {
+		t.Errorf("MaxUploadSize with parts of 1 GiB: %d, %v", max, err)
 	}
 	if _, err := MaxUploadSize(FixedPartSize(mib)); err == nil {
 		t.Error("a part size below the minimum was accepted")
@@ -79,7 +77,45 @@ func TestMaxUploadSize(t *testing.T) {
 	}); err == nil {
 		t.Error("a PartSizer that returns an invalid size for one part was accepted")
 	}
-	_ = gib
+}
+
+func TestCheckPartSize(t *testing.T) {
+	for _, tc := range []struct {
+		size int64
+		ok   bool
+	}{
+		{MinPartSize - 1, false}, {MinPartSize, true}, {DefaultPartSize, true},
+		{MaxPartSize, true}, {MaxPartSize + 1, false}, {0, false}, {-1, false},
+	} {
+		if int64(int(tc.size)) != tc.size {
+			continue // does not fit in an int on this system
+		}
+		if err := checkPartSize(int(tc.size)); (err == nil) != tc.ok {
+			t.Errorf("checkPartSize(%d) = %v, want ok=%v", tc.size, err, tc.ok)
+		}
+	}
+}
+
+// A PartSizer is never asked for a part past the last one S3 accepts, even
+// when a file is larger than all parts together.
+func TestUploaderPartSizerIsNotAskedPastTheLastPart(t *testing.T) {
+	api := newFakeUploadAPI()
+	sizes := make([]int, MaxParts) // a table with one size per part
+	for i := range sizes {
+		sizes[i] = 1
+	}
+	cfg := uploadConfig{concurrency: 2, reorderLimit: 10, partSizer: func(part int) (int, error) {
+		return sizes[part-1], nil // panics for a part past the last
+	}}
+	u := newUploader(t.Context(), api, "bucket", "key", cfg, nil)
+	var err error
+	for off := int64(0); off <= MaxParts+5 && err == nil; off++ {
+		_, err = u.WriteAt([]byte{0}, off)
+	}
+	if !errors.Is(err, errTooLarge) {
+		t.Fatalf("got error %v, want %v", err, errTooLarge)
+	}
+	u.Close()
 }
 
 // An upload cuts its parts to the sizes its PartSizer gives.

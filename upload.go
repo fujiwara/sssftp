@@ -157,6 +157,11 @@ func (u *uploader) WriteAt(p []byte, off int64) (int, error) {
 func (u *uploader) appendData(data []byte) error {
 	for len(data) > 0 {
 		if u.part == nil {
+			// Before the size of another part is asked for: a PartSizer
+			// is promised part numbers up to MaxParts.
+			if u.partNum >= maxParts {
+				return errTooLarge
+			}
 			size := u.cfg.partSize
 			if u.cfg.partSizer != nil {
 				var err error

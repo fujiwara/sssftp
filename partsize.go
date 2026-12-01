@@ -9,7 +9,9 @@ const (
 	// MinPartSize is the smallest size S3 accepts for a part of a
 	// multipart upload other than the last.
 	MinPartSize = 5 * 1024 * 1024
-	// MaxPartSize is the largest size S3 accepts for a part.
+	// MaxPartSize is the largest size S3 accepts for a part. It does not
+	// fit in an int where int has 32 bits; a part is held in memory, so
+	// such a system could not use parts that large anyway.
 	MaxPartSize = 5 * 1024 * 1024 * 1024
 	// MaxParts is the largest number of parts S3 accepts in one upload.
 	MaxParts = 10000
@@ -82,8 +84,10 @@ func SteppedPartSize(first int, steps ...PartSizeStep) (PartSizer, error) {
 }
 
 func checkPartSize(size int) error {
-	if size < MinPartSize || size > MaxPartSize {
-		return fmt.Errorf("sssftp: part size %d is out of range: it must be from %d to %d bytes", size, MinPartSize, MaxPartSize)
+	// As int64: where int has 32 bits, MaxPartSize does not fit in one,
+	// and no size can exceed it.
+	if size < MinPartSize || int64(size) > MaxPartSize {
+		return fmt.Errorf("sssftp: part size %d is out of range: it must be from %d to %d bytes", size, MinPartSize, int64(MaxPartSize))
 	}
 	return nil
 }
