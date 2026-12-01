@@ -24,7 +24,7 @@ It compares with what AWS documents in [Transferring files over a server endpoin
 |---|---|---|
 | Changing permissions, owner or times of a file (SETSTAT) | An error, unless the server is set to `SetStatOption=ENABLE_NO_OP` | Always accepted and ignored. There is no setting |
 | An upload whose connection is lost | The part that was received is stored as an object | Nothing is stored, and an object that was there before stays as it was |
-| When an uploaded file can be seen | Not documented | When the client has closed it. While it is being written, only the connection that writes it sees it |
+| When an uploaded file can be seen | Not documented | When the client has closed it. Until then it cannot be read or listed by anyone, the connection that writes it included: a read gets the object that was there before, or fails for a new file. The one exception is `stat` on the connection that writes it, which reports the file with the size written so far |
 | `rename` onto an existing file | Not supported | The plain rename is refused. The `posix-rename@openssh.com` extension, which sshfs and rclone use, replaces the file |
 | `rename` of a file larger than 5 GiB | Not documented | Fails |
 | Largest file | 5 TB | About 78 GiB with the default parts of 8 MiB. More when the deployment sets larger parts (`Server.PartSize`): the gateway sends up to 10,000 parts of up to 5 GiB each, so the limit is then the largest object the storage service accepts |
