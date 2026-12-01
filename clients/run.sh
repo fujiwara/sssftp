@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Runs SFTP clients that real deployments use against sssftp in front of a
-# local versitygw. See clients/README.md.
+# local S3-compatible server. See clients/README.md.
 #
 #   ./clients/run.sh [client...]     default: every client in clients/defs
+#   BACKEND=s3rp ./clients/run.sh    default: versitygw
 set -euo pipefail
 
 PORT=${PORT:-7422}
 BACKEND_PORT=${BACKEND_PORT:-7470}
+BACKEND=${BACKEND:-versitygw}
 
 cd "$(dirname "$0")/.."   # repo root
 ROOT=$(pwd)
@@ -29,8 +31,24 @@ for v in $(compgen -e AWS_); do unset "$v"; done
 export HOST=127.0.0.1 PORT
 export BACKEND_ENDPOINT=http://127.0.0.1:$BACKEND_PORT
 # password login: the access key of the backend
-export ACCESS_KEY=SSSFTPCLIENTKEY00000
-export SECRET_KEY=sssftpclientsecret000000000000000000000k
+case $BACKEND in
+    versitygw)
+        # the root account versitygw is started with
+        export ACCESS_KEY=SSSFTPCLIENTKEY00000
+        export SECRET_KEY=sssftpclientsecret000000000000000000000k
+        EXPECTED=clients/expected.tsv
+        ;;
+    s3rp)
+        # the key of the tenant "main", fixed in s3rp's s3tests-harness
+        export ACCESS_KEY=S3RPMAINKEY000000000
+        export SECRET_KEY=s3rpmainsecret0000000000000000000000000k
+        EXPECTED=clients/expected-s3rp.tsv
+        ;;
+    *)
+        echo "unknown backend: $BACKEND (versitygw or s3rp)" >&2
+        exit 2
+        ;;
+esac
 # public key login: a user of the gateway's static user file
 export USER_NAME=compat
 export KEY_FILE=$WORK/keys/id_ed25519
@@ -43,9 +61,9 @@ export TOOLS=$WORK/tools
 echo "==> installing tools (mise, pinned in mise.toml and clients/mise.toml)"
 mise trust --quiet 2>/dev/null || true
 mise --cd clients trust --quiet 2>/dev/null || true
-mise install --quiet
-mise --cd clients install --quiet
-# the tools under test, runn, yq, jq and the root mise.toml's versitygw
+mise install
+mise --cd clients install
+# the tools under test, runn, yq, jq and the root mise.toml's backends
 eval "$(mise --cd clients env --shell bash)"
 export PATH=$ROOT/clients/bin:$PATH
 
@@ -88,16 +106,26 @@ wait_for() {
     return 1
 }
 
-echo "==> starting versitygw"
+echo "==> starting $BACKEND"
 if listening "$BACKEND_PORT" || listening "$PORT"; then
     echo "port $BACKEND_PORT or $PORT is already in use" >&2
     exit 2
 fi
-versitygw --port "127.0.0.1:$BACKEND_PORT" --access "$ACCESS_KEY" --secret "$SECRET_KEY" --quiet \
-    posix "$WORK/backend" > "$RESULTS/versitygw.log" 2>&1 &
+case $BACKEND in
+    versitygw)
+        versitygw --port "127.0.0.1:$BACKEND_PORT" --access "$ACCESS_KEY" --secret "$SECRET_KEY" --quiet \
+            posix "$WORK/backend" > "$RESULTS/backend.log" 2>&1 &
+        ;;
+    s3rp)
+        # the s3rp gateway in front of its in-process object store, kept in
+        # a directory so that the large fixture is not held in memory
+        s3tests-harness -listen "127.0.0.1:$BACKEND_PORT" -backend-endpoint "directory:$WORK/backend" \
+            > "$RESULTS/backend.log" 2>&1 &
+        ;;
+esac
 backend_pid=$!
 trap 'kill "$backend_pid" 2>/dev/null || true' EXIT
-wait_for "$BACKEND_PORT" || { echo "versitygw did not start (see $RESULTS/versitygw.log)" >&2; exit 2; }
+wait_for "$BACKEND_PORT" || { echo "$BACKEND did not start (see $RESULTS/backend.log)" >&2; exit 2; }
 
 echo "==> building sssftp"
 go build -o "$WORK/sssftp" ./cmd/sssftp
@@ -207,9 +235,9 @@ done
 
 echo "==> report"
 status=0
-# expected.tsv is exact: an unlisted failure fails the run, and so does a
-# listed scenario that passes
-grep -v '^#' clients/expected.tsv | cut -f1-2 | sort > "$RESULTS/expected.txt" || true
+# the list of expected failures is exact: an unlisted failure fails the
+# run, and so does a listed scenario that passes
+grep -v '^#' "$EXPECTED" | cut -f1-2 | sort > "$RESULTS/expected.txt" || true
 awk -F'\t' '$3 == "FAIL" { print $1 "\t" $2 }' "$RESULTS/results.tsv" | sort > "$RESULTS/failed.txt"
 comm -13 "$RESULTS/expected.txt" "$RESULTS/failed.txt" > "$RESULTS/unexpected.txt"
 # only for what this run covered
@@ -219,7 +247,7 @@ comm -23 "$RESULTS/expected.txt" "$RESULTS/failed.txt" \
 SCENARIOS=()
 for scenario in clients/scenarios/*.yml; do SCENARIOS+=("$(scenario_name "$scenario")"); done
 {
-    echo "# SFTP client compatibility"
+    echo "# SFTP client compatibility ($BACKEND)"
     echo
     echo "| client | $(printf '%s | ' "${SCENARIOS[@]}")own |"
     echo "|---|$(printf -- '---|%.0s' "${SCENARIOS[@]}")---|"
@@ -243,7 +271,7 @@ for scenario in clients/scenarios/*.yml; do SCENARIOS+=("$(scenario_name "$scena
         echo "$row $own |"
     done
     echo
-    echo "pass; xfail = failed as expected.tsv says; FAIL = failed otherwise; skip = the client has no such verb."
+    echo "pass; xfail = failed as $(basename "$EXPECTED") says; FAIL = failed otherwise; skip = the client has no such verb."
     if [ -s "$RESULTS/unexpected.txt" ]; then
         echo
         echo "## Unexpected failures"
@@ -253,7 +281,7 @@ for scenario in clients/scenarios/*.yml; do SCENARIOS+=("$(scenario_name "$scena
     fi
     if [ -s "$RESULTS/fixed.txt" ]; then
         echo
-        echo "## Listed in expected.tsv but passing"
+        echo "## Listed in $(basename "$EXPECTED") but passing"
         echo
         awk -F'\t' '{ printf "- %s %s\n", $1, $2 }' "$RESULTS/fixed.txt"
     fi
@@ -261,7 +289,7 @@ for scenario in clients/scenarios/*.yml; do SCENARIOS+=("$(scenario_name "$scena
     echo "## Expected failures"
     echo
     # (grep finds nothing while expected.tsv lists nothing)
-    { grep -v '^#' clients/expected.tsv || true; } | awk -F'\t' -v cs=" ${CLIENTS[*]} " \
+    { grep -v '^#' "$EXPECTED" || true; } | awk -F'\t' -v cs=" ${CLIENTS[*]} " \
         'index(cs, " " $1 " ") { printf "- %s %s — %s\n", $1, $2, $3 }'
     echo
     echo "## Requests sent"

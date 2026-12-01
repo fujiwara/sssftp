@@ -15,9 +15,12 @@ The upload logic is tested mostly at the unit level with a fake S3 API, because 
 Integration tests and manual verification run against a locally started S3-compatible server.
 
 - [versitygw](https://github.com/versity/versitygw) with its POSIX backend is the default.
-- [rustfs](https://github.com/rustfs/rustfs) is the second target, to check behavior against an implementation that is not backed by a POSIX filesystem. It is not wired into the `Makefile` yet.
+- [s3rp](https://github.com/fujiwara/s3rp) with its in-process object store is the second. It is a multi-tenant S3 gateway, so it also covers what versitygw as a single account cannot: tenants that must not see each other's buckets. See [ADR 0017](../ADR/0017-s3rp-as-a-test-backend.md).
+- [rustfs](https://github.com/rustfs/rustfs) is a candidate that is not wired in yet.
 
 MinIO is not used. See [ADR 0009](../ADR/0009-local-storage-servers-for-testing.md).
+
+s3rp is run through its `s3tests-harness` command, which serves the gateway with fixed keys of three tenants and accepts CreateBucket and DeleteBucket.
 
 ## Running
 
@@ -25,6 +28,7 @@ MinIO is not used. See [ADR 0009](../ADR/0009-local-storage-servers-for-testing.
 |---|---|
 | `make test` | Unit tests. Integration tests are skipped |
 | `make test-integration` | Starts versitygw, runs all tests, stops versitygw |
+| `make test-integration-s3rp` | The same with s3rp, including the tenant isolation test |
 | `make run-versitygw` | Runs versitygw in the foreground with a bucket named `test` |
 | `make run-local` | Runs the reference server in front of that versitygw |
 
@@ -36,8 +40,12 @@ The integration tests read these environment variables and are skipped when the 
 | `SSSFTP_TEST_S3_ACCESS_KEY` | Access key ID. Must be allowed to create and delete buckets |
 | `SSSFTP_TEST_S3_SECRET_KEY` | Secret access key |
 | `SSSFTP_TEST_S3_REGION` | Region. Defaults to `us-east-1` |
+| `SSSFTP_TEST_S3_OTHER_ACCESS_KEY` | Access key ID of another tenant. Enables `TestTenantIsolation` |
+| `SSSFTP_TEST_S3_OTHER_SECRET_KEY` | Secret access key of that tenant |
 
 Each test creates its own bucket and removes it afterwards.
+
+versitygw and `s3tests-harness` must be on `PATH` for the `make` targets. Both are pinned in `mise.toml`: run `mise install`, then `mise exec -- make test-integration-s3rp` if mise is not activated in the shell.
 
 ## Logins used by the tests
 
@@ -46,11 +54,11 @@ Each test creates its own bucket and removes it afterwards.
 
 ## Client compatibility run
 
-`clients/run.sh` runs real SFTP clients (OpenSSH, rclone, lftp, curl, Paramiko, PuTTY, sshfs, WinSCP) through common scenarios against the reference server in front of versitygw. It is modelled on the client compatibility run of [fujiwara/s3rp](https://github.com/fujiwara/s3rp). See [ADR 0015](../ADR/0015-client-compatibility-run.md).
+`clients/run.sh` runs real SFTP clients (OpenSSH, rclone, lftp, curl, Paramiko, PuTTY, sshfs, WinSCP) through common scenarios against the reference server in front of versitygw, or of s3rp with `BACKEND=s3rp`. It is modelled on the client compatibility run of [fujiwara/s3rp](https://github.com/fujiwara/s3rp). See [ADR 0015](../ADR/0015-client-compatibility-run.md).
 
 - Scenarios are client-independent [runn](https://github.com/k1LoW/runn) runbooks. A client definition says how that client does each verb (put, get, list, and so on).
 - Results are checked in the backend directly, not through the client under test.
-- `clients/expected.tsv` lists every scenario expected to fail, with the reason. The run fails on an unlisted failure and on a listed scenario that passes.
+- `clients/expected.tsv` (`clients/expected-s3rp.tsv` for s3rp) lists every scenario expected to fail, with the reason. The run fails on an unlisted failure and on a listed scenario that passes.
 - The report shows, for each client, its SSH version string and the SFTP requests it sent. The reference server logs every request at debug level for this.
 
 How to run it and how to add a client is in [clients/README.md](../../clients/README.md). What it found is in [docs/clients.md](../clients.md).
@@ -59,11 +67,12 @@ How to run it and how to add a client is in [clients/README.md](../../clients/RE
 
 | Workflow | When | What |
 |---|---|---|
-| `test` | every push and pull request | Unit and integration tests against versitygw (`make test-integration`), on each supported Go version |
-| `clients` | weekly, on demand, and on pull requests that touch `clients/` | The client compatibility run |
+| `test` | every push and pull request | Unit and integration tests against versitygw and against s3rp, on each supported Go version |
+| `clients` | weekly, on demand, and on pull requests that touch `clients/` | The client compatibility run, once per backend |
 
-versitygw and the clients that mise can install are pinned in `mise.toml` and `clients/mise.toml`.
+The backends and the clients that mise can install are pinned in `mise.toml` and `clients/mise.toml`.
 
-## Known differences of versitygw
+## Known differences between the backends
 
-- The data directory must be given as an absolute path.
+- versitygw: the data directory must be given as an absolute path.
+- A bucket that does not exist: versitygw answers "no such bucket", which the gateway reports as "no such file". s3rp answers "access denied", as it does for a bucket of another tenant, which the gateway reports as "permission denied". The tests accept both.

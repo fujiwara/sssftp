@@ -22,11 +22,21 @@ jobs:
           go-version: ${{ matrix.go }}
         id: go
 
-      # versitygw, the S3-compatible server of the integration tests,
-      # pinned in mise.toml
+      # versitygw and s3rp, the S3-compatible servers of the integration
+      # tests, pinned in mise.toml
       - name: Set up mise
         uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+        env:
+          # mise builds s3rp's harness with go install, and s3rp needs a
+          # newer Go than the oldest in the matrix. setup-go pins the
+          # toolchain (GOTOOLCHAIN=local); for this step only, let go fetch
+          # the one s3rp asks for. The tests still run on the matrix's Go.
+          GOTOOLCHAIN: auto
 
-      - name: Build & Test
+      - name: Build & Test (versitygw)
         run: |
           make test-integration
+
+      - name: Test (s3rp)
+        run: |
+          make test-integration-s3rp

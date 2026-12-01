@@ -1,4 +1,4 @@
-.PHONY: clean test test-integration run-versitygw run-local install dist
+.PHONY: clean test test-integration test-integration-s3rp run-versitygw run-local install dist
 
 # Local S3-compatible server (versitygw) used for verification.
 # Each directory under VGW_DIR is a bucket.
@@ -8,6 +8,15 @@ VGW_ADDR ?= 127.0.0.1:7070
 VGW_ACCESS_KEY ?= sssftp
 VGW_SECRET_KEY ?= sssftp-secret
 SSSFTP_ADDR ?= 127.0.0.1:2222
+
+# fujiwara/s3rp with its in-process object store (s3tests-harness, pinned in
+# mise.toml), the second backend of the integration tests. Its keys are
+# fixed: one of the tenant "main", and one of another tenant.
+S3RP_ADDR ?= 127.0.0.1:7481
+S3RP_ACCESS_KEY = S3RPMAINKEY000000000
+S3RP_SECRET_KEY = s3rpmainsecret0000000000000000000000000k
+S3RP_OTHER_ACCESS_KEY = S3RPALTKEY0000000000
+S3RP_OTHER_SECRET_KEY = s3rpaltsecret00000000000000000000000000k
 
 sssftp: go.* *.go cmd/sssftp/*.go
 	go build -o $@ ./cmd/sssftp
@@ -27,6 +36,19 @@ test-integration:
 	SSSFTP_TEST_S3_ENDPOINT=http://$(VGW_ADDR) \
 	SSSFTP_TEST_S3_ACCESS_KEY=$(VGW_ACCESS_KEY) \
 	SSSFTP_TEST_S3_SECRET_KEY=$(VGW_SECRET_KEY) \
+	go test -race -count=1 ./...
+
+# The same against s3rp, which also has tenants (TestTenantIsolation).
+test-integration-s3rp:
+	@mkdir -p tmp
+	@s3tests-harness -listen $(S3RP_ADDR) -backend-endpoint memory 2> tmp/s3rp.log & \
+	pid=$$!; trap "kill $$pid" EXIT; \
+	for i in $$(seq 50); do curl -s -o /dev/null http://$(S3RP_ADDR) && break; sleep 0.1; done; \
+	SSSFTP_TEST_S3_ENDPOINT=http://$(S3RP_ADDR) \
+	SSSFTP_TEST_S3_ACCESS_KEY=$(S3RP_ACCESS_KEY) \
+	SSSFTP_TEST_S3_SECRET_KEY=$(S3RP_SECRET_KEY) \
+	SSSFTP_TEST_S3_OTHER_ACCESS_KEY=$(S3RP_OTHER_ACCESS_KEY) \
+	SSSFTP_TEST_S3_OTHER_SECRET_KEY=$(S3RP_OTHER_SECRET_KEY) \
 	go test -race -count=1 ./...
 
 # Run versitygw in the foreground with a bucket named "test".

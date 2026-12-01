@@ -30,6 +30,9 @@ const (
 	envAccessKey = "SSSFTP_TEST_S3_ACCESS_KEY"
 	envSecretKey = "SSSFTP_TEST_S3_SECRET_KEY"
 	envRegion    = "SSSFTP_TEST_S3_REGION"
+	// The key of another tenant of the same service, for TestTenantIsolation.
+	envOtherAccessKey = "SSSFTP_TEST_S3_OTHER_ACCESS_KEY"
+	envOtherSecretKey = "SSSFTP_TEST_S3_OTHER_SECRET_KEY"
 )
 
 // eventRecorder is an EventHook that keeps the events it receives.
@@ -290,6 +293,21 @@ func wantStatus(t *testing.T, what string, err error, want error) {
 	t.Errorf("%s: got %v, want %v", what, err, want)
 }
 
+// wantMissingBucket checks that err is what an operation on a bucket that
+// does not exist gives. A backend answers that with "no such bucket", or
+// with "access denied" when it does not tell a missing bucket from one of
+// another tenant (s3rp).
+func wantMissingBucket(t *testing.T, what string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("%s succeeded", what)
+		return
+	}
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
+		t.Errorf("%s: got %v, want file does not exist or permission denied", what, err)
+	}
+}
+
 // statusCodes are the SFTP status codes (SSH_FX_*) of errors used with wantStatus.
 var statusCodes = map[error]uint32{
 	sftp.ErrSSHFxFailure:       4,
@@ -525,7 +543,7 @@ func TestFiles(t *testing.T) {
 		wantStatus(t, "stat", err, os.ErrNotExist)
 		wantStatus(t, "remove", c.Remove(env.path("missing")), os.ErrNotExist)
 		_, err = c.Stat("/sssftp-no-such-bucket/file")
-		wantStatus(t, "stat in a missing bucket", err, os.ErrNotExist)
+		wantMissingBucket(t, "stat in a missing bucket", err)
 	})
 
 	t.Run("remove", func(t *testing.T) {
@@ -601,6 +619,76 @@ func TestUnsupportedWrites(t *testing.T) {
 			t.Error("an object was stored by a failed upload")
 		}
 	})
+}
+
+// TestTenantIsolation checks that the key of one tenant gives no access to
+// the bucket of another. The gateway enforces nothing here: it acts with
+// the credentials of the user who logged in, and the storage service
+// decides. It needs a backend with tenants, such as s3rp.
+func TestTenantIsolation(t *testing.T) {
+	env := setup(t)
+	otherKey, otherSecret := os.Getenv(envOtherAccessKey), os.Getenv(envOtherSecretKey)
+	if otherKey == "" {
+		t.Skipf("%s is not set", envOtherAccessKey)
+	}
+	owner := env.client(t)
+	putFile(t, owner, env.path("secret.txt"), []byte("secret"))
+
+	conn, err := env.dialSSH(otherKey, ssh.Password(otherSecret))
+	if err != nil {
+		t.Fatalf("failed to log in as the other tenant: %v", err)
+	}
+	defer conn.Close()
+	other, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	infos, err := other.ReadDir("/")
+	if err != nil {
+		t.Fatalf("list of / as the other tenant: %v", err)
+	}
+	if slices.Contains(names(infos), env.bucket+"/") {
+		t.Errorf("the other tenant sees the bucket in /: %v", names(infos))
+	}
+	if _, err := other.ReadDir("/" + env.bucket); err == nil {
+		t.Error("the other tenant can list the bucket")
+	}
+	if _, err := other.Stat(env.path("secret.txt")); err == nil {
+		t.Error("the other tenant can stat a file in the bucket")
+	}
+	if f, err := other.Open(env.path("secret.txt")); err == nil {
+		f.Close()
+		t.Error("the other tenant can open a file in the bucket")
+	}
+	if err := other.Remove(env.path("secret.txt")); err == nil {
+		t.Error("the other tenant can remove a file in the bucket")
+	}
+	if err := other.Rename(env.path("secret.txt"), env.path("stolen.txt")); err == nil {
+		t.Error("the other tenant can rename a file in the bucket")
+	}
+	if err := other.Mkdir(env.path("intruder")); err == nil {
+		t.Error("the other tenant can make a directory in the bucket")
+	}
+	// A write is refused at the latest when the file is closed.
+	if f, err := other.Create(env.path("intruder.txt")); err == nil {
+		_, werr := f.Write([]byte("x"))
+		cerr := f.Close()
+		if werr == nil && cerr == nil {
+			t.Error("the other tenant can write a file in the bucket")
+		}
+	}
+
+	// Nothing of the above changed the bucket.
+	if got := getFile(t, owner, env.path("secret.txt")); string(got) != "secret" {
+		t.Errorf("the file was changed: %q", got)
+	}
+	for _, key := range []string{"stolen.txt", "intruder.txt", "intruder/"} {
+		if env.objectExists(t, key) {
+			t.Errorf("the other tenant created %s", key)
+		}
+	}
 }
 
 func TestStatWhileWriting(t *testing.T) {
@@ -728,7 +816,7 @@ func TestDirectories(t *testing.T) {
 		_, err := c.ReadDir(env.path("no-such-dir"))
 		wantStatus(t, "list of a missing directory", err, os.ErrNotExist)
 		_, err = c.ReadDir("/sssftp-no-such-bucket")
-		wantStatus(t, "list of a missing bucket", err, os.ErrNotExist)
+		wantMissingBucket(t, "list of a missing bucket", err)
 	})
 
 	t.Run("a directory is not a file", func(t *testing.T) {

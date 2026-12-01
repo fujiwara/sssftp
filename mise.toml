@@ -2,3 +2,6 @@
 [tools]
 # the local S3-compatible server of the integration tests (make test-integration)
 "aqua:versity/versitygw" = "1.11.0"
+# fujiwara/s3rp with its in-process object store, the second backend of the
+# integration tests (make test-integration-s3rp) and of the client run
+"go:github.com/fujiwara/s3rp/cmd/s3tests-harness" = "0.1.1"

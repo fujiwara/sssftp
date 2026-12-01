@@ -8,7 +8,8 @@ tree, a listing of more than a thousand entries, and names with spaces,
 non-ASCII characters and `+`. What a client does outside those is not
 covered here.
 
-The run's backend is versitygw.
+The run has two backends, versitygw and s3rp. The results are the same
+on both.
 
 ## Clients
 

@@ -1,10 +1,10 @@
 # Runs real SFTP clients (clients/run.sh) against sssftp in front of
-# versitygw: weekly, on demand, and on a pull request that touches the run
-# itself. The clients mise can install are pinned; the others come from
+# each backend (versitygw, s3rp): weekly, on demand, and on a pull request
+# that touches the run itself. The clients mise can install are pinned; the others come from
 # the runner's packages. It is not part of the pull-request checks because
 # it needs FUSE, Wine and the clients' package registries. The job fails
-# on a failure clients/expected.tsv does not list, or a listed one that
-# passed; the report lands in the job summary (full results as artifacts).
+# on a failure the backend's list of expected failures (clients/expected*.tsv)
+# does not have, or a listed one that passed; the report lands in the job summary (full results as artifacts).
 name: clients
 on:
   schedule:
@@ -20,7 +20,13 @@ permissions:
 
 jobs:
   clients:
-    name: clients (versitygw)
+    name: clients (${{ matrix.backend }})
+    strategy:
+      fail-fast: false
+      matrix:
+        backend:
+          - versitygw
+          - s3rp
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -78,6 +84,7 @@ jobs:
       - name: Run the clients
         run: ./clients/run.sh
         env:
+          BACKEND: ${{ matrix.backend }}
           # mise-action v5 no longer exports its token; run.sh's mise install
           # needs one against GitHub API rate limits
           MISE_GITHUB_TOKEN: ${{ github.token }}
@@ -95,6 +102,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: clients-results
+          name: clients-results-${{ matrix.backend }}
           path: clients/work/results/
           if-no-files-found: warn
