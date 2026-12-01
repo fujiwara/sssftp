@@ -466,6 +466,19 @@ func (l *signalingLimiter) waitFailures(t *testing.T, n int) {
 	}
 }
 
+// badSigner offers a public key and signs with something else, as a client
+// that knows a user's public key but not the private key can.
+type badSigner struct {
+	key   ssh.PublicKey
+	other ssh.Signer
+}
+
+func (s badSigner) PublicKey() ssh.PublicKey { return s.key }
+
+func (s badSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
+	return s.other.Sign(rand, data)
+}
+
 func TestAuthLimit(t *testing.T) {
 	login := func(env *testEnv, auth ssh.AuthMethod, user string) error {
 		conn, err := env.dialSSH(user, auth)
@@ -524,6 +537,20 @@ func TestAuthLimit(t *testing.T) {
 		}
 		if n := len(limiter.failures); n != 0 {
 			t.Errorf("%d failures too many were recorded", n)
+		}
+	})
+
+	t.Run("signatures that do not verify", func(t *testing.T) {
+		env, limiter := setupLimited(t)
+		forged := badSigner{key: env.userKey.PublicKey(), other: newSigner(t)}
+		for i := range 3 {
+			if err := login(env, ssh.PublicKeys(forged), "alice"); err == nil {
+				t.Fatalf("login %d with a forged signature succeeded", i+1)
+			}
+			limiter.waitFailures(t, 1)
+		}
+		if err := login(env, ssh.PublicKeys(env.userKey), "alice"); err == nil {
+			t.Error("login succeeded after the allowed number of forged signatures")
 		}
 		if err := login(env, ssh.PublicKeys(env.userKey), "alice"); err == nil {
 			t.Error("login succeeded after the allowed number of failed connections")

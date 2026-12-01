@@ -13,7 +13,7 @@ A limit needs state. One instance can keep it in memory, but several instances b
 
 Add an `AuthLimiter` interface to `Server`, with `Allow` and `Record`, and ship `MemoryAuthLimiter`, which counts failures per remote address in a sliding time window. No limiter is set by default in the library; the reference server sets the in-memory one.
 
-Count as failures each wrong password, and once a connection that ends without a login after a public key was refused. Do not count each refused key.
+Count as failures each wrong password, and once a connection that ends without a login after it offered a public key. Do not count each refused key.
 
 A success does not clear the failures of its address.
 

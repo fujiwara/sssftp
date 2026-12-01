@@ -181,30 +181,35 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 	// The callback is called by the handshake below, on this goroutine's
 	// behalf, before NewServerConn returns.
 	var user string
-	var publicKeyFailed bool
+	var publicKeyTried bool
 	connCfg := *cfg
+	if lookup := cfg.PublicKeyCallback; lookup != nil {
+		// Not every failure reaches AuthLogCallback: the handshake ends at
+		// once on a signature that does not verify. So note the attempt
+		// here, where every offered key passes.
+		connCfg.PublicKeyCallback = func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			publicKeyTried = true
+			user = meta.User()
+			return lookup(meta, key)
+		}
+	}
 	connCfg.AuthLogCallback = func(meta ssh.ConnMetadata, method string, err error) {
 		user = meta.User()
 		if err == nil || method == "none" || errors.Is(err, errAuthLimited) {
 			return
 		}
 		logger.InfoContext(ctx, "authentication attempt failed", "user", meta.User(), "method", method)
-		switch method {
-		case "password":
-			if limiter != nil {
-				limiter.Record(ctx, &AuthRequest{User: meta.User(), RemoteAddr: nc.RemoteAddr()}, false)
-			}
-		case "publickey":
-			publicKeyFailed = true
+		if method == "password" && limiter != nil {
+			limiter.Record(ctx, &AuthRequest{User: meta.User(), RemoteAddr: nc.RemoteAddr()}, false)
 		}
 	}
 	conn, chans, reqs, err := ssh.NewServerConn(nc, &connCfg)
 	if err != nil {
 		logger.DebugContext(ctx, "ssh handshake failed", "error", err)
 		// A client may offer several keys before the right one, so
-		// refused keys count as one failure, and only when the
+		// public key attempts count as one failure, and only when the
 		// connection ends without a login.
-		if limiter != nil && publicKeyFailed {
+		if limiter != nil && publicKeyTried {
 			limiter.Record(ctx, &AuthRequest{User: user, RemoteAddr: nc.RemoteAddr()}, false)
 		}
 		return

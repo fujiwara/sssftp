@@ -20,9 +20,10 @@ type AuthLimiter interface {
 	// Record reports the outcome of authentication.
 	//
 	// A failure is reported for each wrong password, and once for a
-	// connection that ends without a login after a public key was refused:
-	// a client may offer several keys before the right one, and that is
-	// not several failures. A success is reported once per login.
+	// connection that ends without a login after it offered a public key,
+	// whether the key was unknown or its signature did not verify: a
+	// client may offer several keys before the right one, and that is not
+	// several failures. A success is reported once per login.
 	Record(ctx context.Context, req *AuthRequest, success bool)
 }
 

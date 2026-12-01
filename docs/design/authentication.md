@@ -81,7 +81,7 @@ Points the embedding program must take care of:
 What counts as a failure:
 
 - each wrong password, and
-- once, a connection that ends without a login after a public key was refused. A client may offer several keys before the right one, so refused keys are not counted one by one.
+- once, a connection that ends without a login after it offered a public key. A client may offer several keys before the right one, so refused keys are not counted one by one.
 
 `MemoryAuthLimiter` is the implementation that ships with the library. It allows a remote address a number of failures within a time window and refuses the address while it has that many. A refused attempt is not a failure, and a success does not clear failures.
 
