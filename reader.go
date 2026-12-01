@@ -137,6 +137,7 @@ func (r *reader) reset() {
 
 // Close releases the stream.
 func (r *reader) Close() error {
+	defer r.act.begin()()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {

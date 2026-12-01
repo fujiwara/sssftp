@@ -396,7 +396,7 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 			}
 			return trackedLister{buckets, h.act}, nil
 		}
-		l := &objectLister{ctx: h.ctx, client: h.client, loc: loc, act: h.act}
+		l := &objectLister{ctx: h.ctx, client: h.client, loc: loc}
 		// Load the first page now, to report a missing directory on open.
 		if err := l.fetch(); err != nil {
 			return nil, sftpError(err)
@@ -404,7 +404,7 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 		if len(l.entries) == 0 && l.done && !loc.isBucket() && !l.sawMarker {
 			return nil, sftp.ErrSSHFxNoSuchFile
 		}
-		return l, nil
+		return trackedLister{l, h.act}, nil
 	case "Stat":
 		info, err := h.stat(req.Context(), loc)
 		if err != nil {
@@ -433,7 +433,8 @@ func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
 	}
 }
 
-// trackedLister tells act when a page of a listing is being served.
+// trackedLister tells act when a page of a listing is being served, and
+// when the listing is closed.
 type trackedLister struct {
 	sftp.ListerAt
 	act *activity
@@ -442,6 +443,12 @@ type trackedLister struct {
 func (l trackedLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
 	defer l.act.begin()()
 	return l.ListerAt.ListAt(dst, offset)
+}
+
+// Close is called when the client closes the directory handle.
+func (l trackedLister) Close() error {
+	l.act.begin()()
+	return nil
 }
 
 // RealPath implements sftp.RealPathFileLister. It resolves a path against
@@ -481,7 +488,6 @@ type objectLister struct {
 	token     *string
 	done      bool
 	sawMarker bool
-	act       *activity
 }
 
 // fetch loads the next page of entries.
@@ -517,7 +523,6 @@ func (l *objectLister) fetch() error {
 }
 
 func (l *objectLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
-	defer l.act.begin()()
 	if offset < l.base {
 		return 0, failure("directory listing cannot be rewound")
 	}
