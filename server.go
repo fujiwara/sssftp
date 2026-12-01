@@ -181,7 +181,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 	// The callback is called by the handshake below, on this goroutine's
 	// behalf, before NewServerConn returns.
 	var user string
-	var passwordFailed, publicKeyFailed bool
+	var publicKeyFailed bool
 	connCfg := *cfg
 	connCfg.AuthLogCallback = func(meta ssh.ConnMetadata, method string, err error) {
 		user = meta.User()
@@ -191,7 +191,6 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 		logger.InfoContext(ctx, "authentication attempt failed", "user", meta.User(), "method", method)
 		switch method {
 		case "password":
-			passwordFailed = true
 			if limiter != nil {
 				limiter.Record(ctx, &AuthRequest{User: meta.User(), RemoteAddr: nc.RemoteAddr()}, false)
 			}
@@ -205,7 +204,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 		// A client may offer several keys before the right one, so
 		// refused keys count as one failure, and only when the
 		// connection ends without a login.
-		if limiter != nil && publicKeyFailed && !passwordFailed {
+		if limiter != nil && publicKeyFailed {
 			limiter.Record(ctx, &AuthRequest{User: user, RemoteAddr: nc.RemoteAddr()}, false)
 		}
 		return
