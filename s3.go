@@ -39,9 +39,9 @@ type s3API interface {
 	ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
 }
 
-// newS3Client builds an S3 client that acts with the credentials of sess.
-// configure, if not nil, changes its options last.
-func newS3Client(sess *Session, configure func(*s3.Options)) *s3.Client {
+// newS3Client builds an S3 client that acts with the credentials of sess,
+// set up as st says.
+func newS3Client(sess *Session, st s3Settings) *s3.Client {
 	region := sess.Region
 	if region == "" {
 		region = "us-east-1"
@@ -58,9 +58,7 @@ func newS3Client(sess *Session, configure func(*s3.Options)) *s3.Client {
 	if sess.Endpoint != "" {
 		opts.BaseEndpoint = aws.String(sess.Endpoint)
 	}
-	if configure != nil {
-		configure(&opts)
-	}
+	st.apply(&opts)
 	return s3.New(opts)
 }
 

@@ -45,6 +45,8 @@ The library implements the strict key exchange extension against the Terrapin at
 | Connections per user | `MaxConnectionsPerUser` | unlimited | unlimited |
 | Sessions per connection | `MaxSessions` | 10 | 10 |
 | Idle time | `IdleTimeout` | none | 10 minutes |
+| A call to S3 without object data | `S3Timeout` | 30 seconds | 30 seconds |
+| A call to S3 on which nothing moves | `S3StallTimeout` | 5 minutes | 5 minutes |
 
 Sessions are limited because each can hold files open, and with them memory.
 

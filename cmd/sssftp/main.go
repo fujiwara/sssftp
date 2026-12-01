@@ -45,6 +45,9 @@ type options struct {
 	idleTimeout    time.Duration
 	shutdownWait   time.Duration
 	otel           bool
+	s3Timeout      time.Duration
+	s3Stall        time.Duration
+	s3Attempts     int
 	legacyAlgos    bool
 	proxyProtocol  bool
 	proxyTrusted   []string
@@ -68,6 +71,9 @@ func parseOptions(args []string) (*options, error) {
 	fl.IntVar(&o.maxConns, "max-connections", 0, "connections served at once; 0 means no limit")
 	fl.IntVar(&o.maxUserConns, "max-connections-per-user", 0, "connections one user may have at once; 0 means no limit")
 	fl.DurationVar(&o.idleTimeout, "idle-timeout", 10*time.Minute, "close a connection with no SFTP request for this long; 0 disables")
+	fl.DurationVar(&o.s3Timeout, "s3-timeout", sssftp.DefaultS3Timeout, "bound of each call to S3 that carries no object data (head, list, delete); 0 means no bound")
+	fl.DurationVar(&o.s3Stall, "s3-stall-timeout", sssftp.DefaultS3StallTimeout, "fail a call to S3 when no byte moves on its connection for this long; 0 means no check")
+	fl.IntVar(&o.s3Attempts, "s3-max-attempts", 0, "attempts of a call to S3 before it fails; 0 leaves it to the SDK, which makes three")
 	fl.BoolVar(&o.legacyAlgos, "legacy-algorithms", false, "also offer SHA-1 algorithms for old clients: diffie-hellman-group14-sha1, hmac-sha1-96, and ssh-rsa signatures of public keys and of an RSA host key")
 	fl.BoolVar(&o.otel, "otel", false, "report metrics and traces with OpenTelemetry over OTLP/HTTP, configured by the OTEL_* environment variables")
 	var proxyTrusted string
@@ -98,6 +104,9 @@ func parseOptions(args []string) (*options, error) {
 	}
 	if !o.proxyProtocol && len(trusted) > 0 {
 		return nil, errors.New("-proxy-protocol-trusted is set without -proxy-protocol")
+	}
+	if o.s3Timeout < 0 || o.s3Stall < 0 || o.s3Attempts < 0 {
+		return nil, errors.New("invalid -s3-timeout, -s3-stall-timeout or -s3-max-attempts: must not be negative")
 	}
 	if o.shutdownWait < 0 {
 		return nil, fmt.Errorf("invalid -shutdown-timeout %v: must not be negative", o.shutdownWait)
@@ -149,6 +158,9 @@ func run(ctx context.Context, args []string) error {
 		MaxConnections:        o.maxConns,
 		MaxConnectionsPerUser: o.maxUserConns,
 		IdleTimeout:           o.idleTimeout,
+		S3Timeout:             orDisabled(o.s3Timeout),
+		S3StallTimeout:        orDisabled(o.s3Stall),
+		S3MaxAttempts:         o.s3Attempts,
 	}
 	if o.legacyAlgos {
 		logger.Warn("offering SHA-1 algorithms for old clients")
@@ -230,6 +242,15 @@ func run(ctx context.Context, args []string) error {
 	}
 	logger.Info("stopped")
 	return nil
+}
+
+// orDisabled turns the 0 of a flag, which means "off", into the negative
+// value that means "off" to the Server, for which 0 means "the default".
+func orDisabled(d time.Duration) time.Duration {
+	if d == 0 {
+		return -1
+	}
+	return d
 }
 
 // loadHostKey reads the host key at path, creating it if it does not exist.

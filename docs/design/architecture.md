@@ -136,6 +136,24 @@ One connection may have ten sessions open at once (`MaxSessions`). The algorithm
 
 A `context.Context` scoped to the connection is passed through every layer down to the S3 calls.
 
+## Calls to S3
+
+Every SFTP request waits for S3, and the requests of a session other than reads and writes are served one after the other. A call to S3 that never returns would therefore hold a session, and with it a connection, for good. Three settings keep that from happening.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `S3Timeout` | 30 seconds | Bounds each call that carries no object data and is answered at once: head, list, delete, and the start and the abort of a multipart upload. All attempts of a call count |
+| `S3StallTimeout` | 5 minutes | Fails a call when no byte has been sent or received on its connection to S3 for this long |
+| `S3MaxAttempts` | the SDK's, three | How often a call is attempted before it fails |
+
+The calls that move a file, and the two that S3 works on for as long as the object is large (CopyObject and CompleteMultipartUpload), cannot have a deadline for the whole call. For them the stall timeout is the bound: a transfer goes on for as long as bytes move, and ends when they stop. The time counts from the last byte in either direction, so S3 has the whole timeout to answer a request it works on in silence. A deployment whose storage takes longer than that to complete its largest uploads must raise it.
+
+A call that times out is attempted again like any other failure, within the attempts allowed. A download is the exception: once its body is being read, a stall fails the read of the client, which can ask again.
+
+The stall timeout is implemented in the connections of the HTTP client that the gateway gives the SDK. It has no effect when `ConfigureS3` replaces that client. See [ADR 0027](../ADR/0027-timeouts-of-s3-calls.md).
+
+The reference server has `-s3-timeout`, `-s3-stall-timeout` and `-s3-max-attempts`.
+
 ## Observability
 
 Logs go to `Server.Logger`, audit events to `Server.EventHook`, and metrics and traces through `Server.Observer`, which the `otelsftp` package implements with OpenTelemetry. `Server.ConfigureS3` changes the options of the S3 client made for each connection, which is where the tracing of S3 calls, a retry policy, or an HTTP client of one's own is set. See [observability.md](observability.md).
