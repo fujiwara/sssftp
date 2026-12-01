@@ -15,7 +15,7 @@ An embedding program that does not think of the setting has no timeout. AWS Tran
 
 The reference server keeps its default of ten minutes, and its `-idle-timeout 0` still turns the timeout off.
 
-This changes the default of ADR 0019. What idle means is unchanged.
+This supersedes ADR 0019 in one point, the default of the idle timeout. The rest of ADR 0019 stands: the limits on connections, the handshake timeout, and what idle means.
 
 ## Consequences
 
