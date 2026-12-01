@@ -35,15 +35,31 @@ Connections that are logged in, have an SFTP session, and do nothing:
 | 100 | 36 MiB | 194 KiB |
 | 1000 | 147 MiB | 133 KiB |
 
-Small files, each connection sending or fetching 200 of them one after
+Small files, each connection sending or fetching its files one after
 another:
 
 | Transfers | Connections | Files of each | File size | Time | Files per second | Peak memory of the gateway | Per connection |
 |---|---|---|---|---|---|---|---|
-| upload | 50 | 200 | 64 KiB | 8.4 s | 1188 | 56 MiB | 0.8 MiB |
-| download | 50 | 200 | 64 KiB | 4.3 s | 2306 | 65 MiB | 1.0 MiB |
-| upload | 50 | 200 | 1024 KiB | 24.2 s | 413 | 209 MiB | 3.8 MiB |
-| download | 50 | 200 | 1024 KiB | 18.8 s | 532 | 156 MiB | 2.8 MiB |
+| upload | 50 | 200 | 64 KiB | 8.6 s | 1156 | 63 MiB | 0.9 MiB |
+| download | 50 | 200 | 64 KiB | 4.4 s | 2297 | 59 MiB | 0.8 MiB |
+| upload | 50 | 40 | 1024 KiB | 4.0 s | 504 | 195 MiB | 3.6 MiB |
+| download | 50 | 40 | 1024 KiB | 3.3 s | 608 | 148 MiB | 2.6 MiB |
+
+Connections that come and go: every file is sent on a connection of its
+own, which logs in, uploads and disconnects.
+
+| Uploads, each on a connection of its own | At once | File size | Time | Files per second | Peak memory of the gateway | Processor time of the gateway | Garbage collections |
+|---|---|---|---|---|---|---|---|
+| 5000 | 50 | 64 KiB | 5.6 s | 898 | 49 MiB | 26.1 s | 775 |
+| 100 | 10 | 32 MiB | 6.1 s | 16 | 398 MiB | 29.6 s | 154 |
+
+The first of these again, with settings of the Go runtime for the gateway:
+
+| Setting | Files per second | Peak memory of the gateway | Processor time of the gateway | Garbage collections |
+|---|---|---|---|---|
+| none | 898 | 49 MiB | 26.1 s | 775 |
+| `GOGC=400` | 1067 | 85 MiB | 19.0 s | 104 |
+| `GOGC=off GOMEMLIMIT=256MiB` | 1103 | 256 MiB | 17.7 s | 12 |
 
 The figures move from run to run. Over three runs the single large upload
 peaked between 52 and 63 MiB per connection, and the other rows stayed
@@ -65,13 +81,34 @@ For an instance that serves large uploads, plan about 65 MiB per upload
 that can run at once.
 
 **A small file costs about its size, not a part.** Fifty connections
-sending files of 64 KiB took 56 MiB together. The buffer of the first part
+sending files of 64 KiB took about 60 MiB together. The buffer of the first part
 of an upload starts at 64 KiB and grows with what is written. Before it
 did, the same case took 676 MiB and was a third slower: every file had a
 buffer of 8 MiB allocated for it. The 65 MiB above is for uploads of files
 larger than a few parts; a connection sending files of 1 MiB took about
 4 MiB. See
 [ADR 0032](ADR/0032-first-part-buffer-grows.md).
+
+**With little memory in use, the garbage collector runs often.** The Go
+runtime collects when the heap has doubled since the last collection. A
+gateway whose clients send small files has a heap of a few tens of MiB, so
+it collected 775 times in the 5.6 seconds of 5000 short connections, and
+that took about a third of its processor time. Letting the heap grow
+further before a collection gives the time back: `GOGC=400` made the same
+run 19 % faster for 36 MiB more, and collecting only when a memory limit is
+near (`GOGC=off` with `GOMEMLIMIT`) made it 23 % faster, with the memory at
+the limit. For large files it changes little, since their time goes into
+moving data. Pooling the buffers of uploads has the same effect by the
+same means, a larger heap, and was not chosen for it
+([ADR 0032](ADR/0032-first-part-buffer-grows.md)).
+
+So a deployment that serves many small files or short connections should
+set `GOGC` above its default of 100, or `GOMEMLIMIT` to somewhat below the
+memory limit of the process with `GOGC=off`. `GOMEMLIMIT` is worth setting
+in any case: without it the runtime does not know the limit, and can be
+killed for memory it would have been able to free. It is a target the
+runtime works towards, not a guarantee: `MaxUploads` is still what bounds
+the memory that is in use.
 
 **A download costs about 20 MiB**, and 26 MiB for the single fast one. Of that, the gateway's own buffer for the file is 9 MiB.
 

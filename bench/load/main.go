@@ -48,6 +48,7 @@ func run() error {
 		dir      = flag.String("dir", "", "remote directory for the files, such as /bucket/load")
 		conns    = flag.Int("connections", 1, "connections, each transferring its files one after another")
 		files    = flag.Int("files", 1, "files each connection transfers")
+		reconn   = flag.Bool("reconnect", false, "log in anew for every file, and disconnect after it")
 		size     = flag.Int64("size", 64<<20, "size of each file in bytes")
 		mode     = flag.String("mode", "upload", "upload, download, or idle: connect, start an SFTP session, and do nothing")
 		hold     = flag.Duration("hold", 5*time.Second, "how long the connections are kept in idle mode")
@@ -71,21 +72,34 @@ func run() error {
 		Timeout:         30 * time.Second,
 	}
 
-	// Connect first, so that what is timed is the transfers.
-	clients := make([]*sftp.Client, *conns)
-	for i := range clients {
+	// dial logs in and starts an SFTP session. The function it returns
+	// ends both.
+	dial := func() (*sftp.Client, func(), error) {
 		conn, err := ssh.Dial("tcp", *addr, cfg)
 		if err != nil {
-			return fmt.Errorf("connection %d: %w", i, err)
+			return nil, nil, err
 		}
-		defer conn.Close()
 		// writes in flight at once, as OpenSSH sends them
 		c, err := sftp.NewClient(conn, sftp.UseConcurrentWrites(true))
 		if err != nil {
-			return fmt.Errorf("connection %d: %w", i, err)
+			conn.Close()
+			return nil, nil, err
 		}
-		defer c.Close()
-		clients[i] = c
+		return c, func() { c.Close(); conn.Close() }, nil
+	}
+
+	// Connect first, so that what is timed is the transfers. With
+	// -reconnect the logins are part of what is timed.
+	clients := make([]*sftp.Client, *conns)
+	if !*reconn || *mode == "idle" {
+		for i := range clients {
+			c, closeConn, err := dial()
+			if err != nil {
+				return fmt.Errorf("connection %d: %w", i, err)
+			}
+			defer closeConn()
+			clients[i] = c
+		}
 	}
 
 	if *mode == "idle" {
@@ -107,11 +121,18 @@ func run() error {
 		wg.Go(func() {
 			for n := range *files {
 				path := fmt.Sprintf("%s/file-%04d-%05d.bin", *dir, i, n)
+				c, closeConn := c, func() {}
 				var err error
-				if *mode == "upload" {
-					err = upload(c, path, *size, uint64(i*(*files)+n))
-				} else {
-					err = download(c, path, *size)
+				if *reconn {
+					c, closeConn, err = dial()
+				}
+				if err == nil {
+					if *mode == "upload" {
+						err = upload(c, path, *size, uint64(i*(*files)+n))
+					} else {
+						err = download(c, path, *size)
+					}
+					closeConn()
 				}
 				if err != nil {
 					errs[i] = fmt.Errorf("file %d: %w", n, err)
