@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,26 +46,31 @@ type handler struct {
 	// uploads are the files being written on this connection. Their
 	// objects do not exist in S3 until they are closed, but clients stat a
 	// file they have just opened for writing.
+	//
+	// A path can be open more than once. Each open is kept until it is
+	// closed, the newest last.
 	uploadsMu sync.Mutex
-	uploads   map[location]*uploader
+	uploads   map[location][]*uploader
 }
 
 func (h *handler) addUpload(loc location, u *uploader) {
 	h.uploadsMu.Lock()
 	defer h.uploadsMu.Unlock()
 	if h.uploads == nil {
-		h.uploads = make(map[location]*uploader)
+		h.uploads = make(map[location][]*uploader)
 	}
-	h.uploads[loc] = u
+	h.uploads[loc] = append(h.uploads[loc], u)
 }
 
 func (h *handler) removeUpload(loc location, u *uploader) {
 	h.uploadsMu.Lock()
 	defer h.uploadsMu.Unlock()
-	// a later open of the same path may have replaced it
-	if h.uploads[loc] == u {
+	open := slices.DeleteFunc(h.uploads[loc], func(o *uploader) bool { return o == u })
+	if len(open) == 0 {
 		delete(h.uploads, loc)
+		return
 	}
+	h.uploads[loc] = open
 }
 
 // notBeingWritten refuses an operation on a file that this connection has
@@ -78,10 +84,16 @@ func (h *handler) notBeingWritten(loc location) error {
 	return nil
 }
 
+// upload returns the upload of the newest open of loc for writing on this
+// connection, or nil if it is not open.
 func (h *handler) upload(loc location) *uploader {
 	h.uploadsMu.Lock()
 	defer h.uploadsMu.Unlock()
-	return h.uploads[loc]
+	open := h.uploads[loc]
+	if len(open) == 0 {
+		return nil
+	}
+	return open[len(open)-1]
 }
 
 // logRequest records an SFTP request at debug level. It shows which

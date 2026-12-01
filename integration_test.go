@@ -1759,6 +1759,47 @@ func TestRenameAndRemoveWhileWriting(t *testing.T) {
 	}
 }
 
+// A path opened for writing twice stays open for writing until both are
+// closed, whichever is closed first.
+func TestRenameWhileWritingTwice(t *testing.T) {
+	env := setup(t)
+	c := env.client(t)
+	p := env.path("twice.bin")
+
+	older, err := c.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := older.Write([]byte("older")); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := c.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newer.Write([]byte("newer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := newer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The older handle is still open.
+	wantStatus(t, "rename with the older handle open", c.Rename(p, env.path("twice-moved.bin")), sftp.ErrSSHFxFailure)
+	wantStatus(t, "remove with the older handle open", c.Remove(p), sftp.ErrSSHFxFailure)
+	if fi, err := c.Stat(p); err != nil || fi.Size() != int64(len("older")) {
+		t.Errorf("stat with the older handle open: %v, %v, want what the older handle has written", fi, err)
+	}
+	if err := older.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if env.objectExists(t, "twice-moved.bin") {
+		t.Error("something was moved by a refused rename")
+	}
+	if err := c.Rename(p, env.path("twice-moved.bin")); err != nil {
+		t.Errorf("rename after both were closed: %v", err)
+	}
+}
+
 func TestStatWhileWriting(t *testing.T) {
 	env := setup(t)
 	c := env.client(t)
