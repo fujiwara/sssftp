@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -157,30 +158,59 @@ func (s *Server) algorithms() (ssh.Algorithms, error) {
 	return a, nil
 }
 
-// restrictHostKey returns key limited to the signature algorithms in
-// allowed. The library would sign with every algorithm a key can do, which
-// for an RSA key includes ssh-rsa, a SHA-1 signature.
+// certSuffix ends the name of a certificate key type, and of the host key
+// algorithms a certificate is offered with.
+const certSuffix = "-cert-v01@openssh.com"
+
+// restrictHostKey returns key limited to the host key algorithms in
+// allowed. The library would offer every algorithm a key can sign with,
+// which for an RSA key includes ssh-rsa, a SHA-1 signature.
+//
+// A host key algorithm names a signature and whether the key is presented
+// as a certificate: a certificate that signs with ssh-ed25519 is offered as
+// ssh-ed25519-cert-v01@openssh.com. The signer is restricted by signature,
+// and allowed is matched by what the signature is offered as.
 func restrictHostKey(key ssh.Signer, allowed []string) (ssh.Signer, error) {
-	signer, ok := key.(ssh.MultiAlgorithmSigner)
+	keyType := key.PublicKey().Type()
+	offeredAs := func(signature string) string {
+		if strings.HasSuffix(keyType, certSuffix) {
+			return signature + certSuffix
+		}
+		return signature
+	}
+	noneAllowed := fmt.Errorf("sssftp: the host key of type %s has no allowed signature algorithm", keyType)
+
+	signer, ok := key.(ssh.AlgorithmSigner)
 	if !ok {
-		// a signer that does not say what it can do signs with the one
-		// algorithm of its key type
-		if !slices.Contains(allowed, key.PublicKey().Type()) {
-			return nil, fmt.Errorf("sssftp: the host key of type %s has no allowed signature algorithm", key.PublicKey().Type())
+		// A signer that cannot choose signs with the one algorithm of its
+		// key type.
+		if !slices.Contains(allowed, keyType) {
+			return nil, noneAllowed
 		}
 		return key, nil
 	}
-	all := signer.Algorithms()
-	algorithms := slices.DeleteFunc(slices.Clone(all), func(name string) bool {
-		return !slices.Contains(allowed, name)
-	})
-	switch len(algorithms) {
-	case len(all):
-		return key, nil
-	case 0:
-		return nil, fmt.Errorf("sssftp: the host key of type %s has no allowed signature algorithm", key.PublicKey().Type())
+	// The signatures the key can make: what it says, or else what its
+	// format allows.
+	var signatures []string
+	if multi, ok := key.(ssh.MultiAlgorithmSigner); ok {
+		signatures = multi.Algorithms()
+	} else {
+		format := strings.TrimSuffix(keyType, certSuffix)
+		signatures = []string{format}
+		if format == ssh.KeyAlgoRSA {
+			signatures = []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSA}
+		}
 	}
-	return ssh.NewSignerWithAlgorithms(signer, algorithms)
+	chosen := slices.DeleteFunc(slices.Clone(signatures), func(signature string) bool {
+		return !slices.Contains(allowed, offeredAs(signature))
+	})
+	if len(chosen) == 0 {
+		return nil, noneAllowed
+	}
+	if _, isMulti := key.(ssh.MultiAlgorithmSigner); isMulti && len(chosen) == len(signatures) {
+		return key, nil
+	}
+	return ssh.NewSignerWithAlgorithms(signer, chosen)
 }
 
 // errAuthLimited refuses an authentication attempt because of the
