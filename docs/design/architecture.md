@@ -62,7 +62,7 @@ err := srv.Serve(ctx, listener)
 - The embedding program supplies the host keys. sssftp does not generate or store them.
 - At least one authenticator must be set. An authentication method is offered to clients only when its authenticator is set.
 - `Serve` takes a `net.Listener` so the embedding program controls how connections arrive.
-- `Serve` runs until its context is canceled. It then closes the listener and all connections, which aborts uploads in progress. Waiting for transfers to finish is left to the future `Shutdown`.
+- `Serve` runs until its context is canceled or `Shutdown` is called. Canceling the context closes the listener and all connections at once, which aborts uploads in progress. `Shutdown` lets them finish. See [below](#shutdown).
 - `UploadConcurrency` and `ReorderBufferSize` tune memory use per upload. See [upload.md](upload.md).
 - `MaxConnections`, `MaxConnectionsPerUser`, `IdleTimeout` and `HandshakeTimeout` limit connections. See [below](#limits-on-connections).
 
@@ -80,6 +80,23 @@ All but the handshake timeout are off by default in the library. The reference s
 What idle means: no SFTP request is being served, and none has been for the timeout. A request that takes long, such as the close that completes a large upload, is not idleness. An open file on which nothing is read or written is: such a connection is closed, which aborts the upload. SSH keepalive messages are not SFTP requests and do not keep a connection open. See [ADR 0019](../ADR/0019-connection-limits-and-idle-timeout.md).
 
 Memory use of the gateway is bounded by `MaxConnections` times the memory of the transfers one connection can run, which the client decides by how many files it opens at once.
+
+## Shutdown
+
+`Server.Shutdown(ctx)` stops the server without cutting off transfers:
+
+1. It stops accepting connections.
+2. It closes every connection that has no file or directory open, and every connection that has not logged in yet.
+3. It closes each other connection once the client has closed what it had open and has been sent the reply.
+4. When `ctx` is done, it closes the connections that are left, which aborts their uploads, and returns the error of `ctx`.
+
+`Serve` returns `ErrServerClosed` once every connection has ended.
+
+A connection gets time for the transfers in progress and nothing more: a client that would have gone on to its next file finds the connection closed and has to connect again, which behind a load balancer takes it to another instance.
+
+The reply to the last close matters, because it tells the client whether its upload was stored. The SFTP library writes it after the handler has returned, so the connection is closed a moment (100 ms) after the last handle was closed and after the last write that follows. See [ADR 0020](../ADR/0020-graceful-shutdown.md).
+
+The reference server calls `Shutdown` on SIGTERM and SIGINT and waits up to `-shutdown-timeout` (30 seconds by default). A second signal ends the process at once.
 
 ## SSH surface
 
@@ -104,6 +121,5 @@ These are not implemented in the proof of concept. The structure above leaves ro
 | PROXY protocol | A wrapped `net.Listener` passed to `Serve`. The real client address then appears in `AuthRequest.RemoteAddr` and in events |
 | Audit events | `EventHook` receives login and file operation events. The default implementation logs them with `slog` |
 | Metrics and traces | The connection context carries through all layers. Instrumentation attaches to the S3 client middleware and to `EventHook` |
-| Graceful shutdown | `Server.Shutdown(ctx)` stops accepting and waits for connections with transfers in progress |
 
 Events must never contain secrets (passwords, secret access keys).

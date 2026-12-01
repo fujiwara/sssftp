@@ -4,7 +4,7 @@ sssftp is an SFTP gateway for existing S3-compatible object storage.
 
 It is a Go library for building an SFTP server whose files are objects in S3 buckets, plus a reference server. Users log in over SFTP and work on their buckets with their own S3 credentials. The gateway has no storage credentials of its own and keeps nothing on local disk.
 
-**Status: proof of concept.** It works against a local S3-compatible server, but it has no graceful shutdown yet. Do not expose it to the internet.
+**Status: proof of concept.** It works against local S3-compatible servers and has not been run in production. Do not expose it to the internet yet.
 
 ## Features
 
@@ -56,6 +56,7 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | `-max-connections` | `0` | Connections served at once. `0` means no limit |
 | `-max-connections-per-user` | `0` | Connections one user may have at once. `0` means no limit |
 | `-idle-timeout` | `10m` | Close a connection with no SFTP request for this long. `0` disables |
+| `-shutdown-timeout` | `30s` | On SIGTERM or SIGINT, wait this long for transfers in progress before closing their connections |
 | `-auth-max-failures` | `10` | Failed authentication attempts allowed per remote address within the window. `0` disables the limit |
 | `-auth-failure-window` | `1m` | Time window of `-auth-max-failures` |
 | `-debug` | `false` | Enable debug logging, including every SFTP request |

@@ -70,6 +70,9 @@ type testEnv struct {
 	bucket    string
 	s3        *s3.Client
 	events    *eventRecorder
+	srv       *sssftp.Server
+	// served receives what Serve returned.
+	served chan error
 }
 
 func newSigner(t *testing.T) ssh.Signer {
@@ -155,11 +158,17 @@ func setup(t *testing.T, configure ...func(*sssftp.Server)) *testEnv {
 	}
 	env.addr = l.Addr().String()
 	serveCtx, stop := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(serveCtx, l) }()
+	env.srv = srv
+	env.served = make(chan error, 1)
+	go func() {
+		err := srv.Serve(serveCtx, l)
+		env.served <- err
+		close(env.served)
+	}()
 	t.Cleanup(func() {
 		stop()
-		if err := <-done; err != nil {
+		// nothing is left to receive if the test took Serve's result
+		if err := <-env.served; err != nil && !errors.Is(err, sssftp.ErrServerClosed) {
 			t.Errorf("Serve: %v", err)
 		}
 	})
@@ -623,6 +632,169 @@ func TestConnectionLimits(t *testing.T) {
 		other.Close()
 		if _, err := first.ReadDir("/"); err != nil {
 			t.Errorf("the first connection of the user: %v", err)
+		}
+	})
+}
+
+// waitClosed waits until the connection of c has ended.
+func waitClosed(t *testing.T, what string, c *sftp.Client) {
+	t.Helper()
+	closed := make(chan struct{})
+	go func() {
+		c.Wait()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s was not closed", what)
+	}
+}
+
+func TestShutdown(t *testing.T) {
+	t.Run("without transfers", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		if _, err := c.ReadDir("/"); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := env.srv.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		waitClosed(t, "a connection without transfers", c)
+		if err := <-env.served; !errors.Is(err, sssftp.ErrServerClosed) {
+			t.Errorf("Serve returned %v, want ErrServerClosed", err)
+		}
+		if conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey)); err == nil {
+			conn.Close()
+			t.Error("a connection was served after Shutdown")
+		}
+	})
+
+	t.Run("waits for an upload", func(t *testing.T) {
+		env := setup(t)
+		idle := env.client(t)
+		c := env.client(t)
+		data := randomData(t, sssftp.DefaultPartSize+1000)
+		f, err := c.Create(env.path("during-shutdown.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write(data[:len(data)/2]); err != nil {
+			t.Fatal(err)
+		}
+
+		shutdown := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			shutdown <- env.srv.Shutdown(ctx)
+		}()
+		// The connection without a transfer is closed at once.
+		waitClosed(t, "a connection without transfers", idle)
+		select {
+		case err := <-shutdown:
+			t.Fatalf("Shutdown returned %v while an upload was in progress", err)
+		case <-time.After(300 * time.Millisecond):
+		}
+
+		// The upload goes on and completes.
+		if _, err := f.Write(data[len(data)/2:]); err != nil {
+			t.Fatalf("write during shutdown: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("close during shutdown: %v", err)
+		}
+		select {
+		case err := <-shutdown:
+			if err != nil {
+				t.Errorf("Shutdown: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Shutdown did not return after the upload completed")
+		}
+		waitClosed(t, "the connection of the upload", c)
+
+		got, err := env.s3.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &env.bucket, Key: new("during-shutdown.bin")})
+		if err != nil {
+			t.Fatalf("the upload was not stored: %v", err)
+		}
+		defer got.Body.Close()
+		stored, err := io.ReadAll(got.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(stored, data) {
+			t.Error("the stored object differs from the data written")
+		}
+	})
+
+	t.Run("waits for a download and a listing", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		data := randomData(t, 100_000)
+		putFile(t, c, env.path("download.bin"), data)
+		f, err := c.Open(env.path("download.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 1000)
+		if _, err := f.ReadAt(buf, 0); err != nil {
+			t.Fatal(err)
+		}
+
+		shutdown := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			shutdown <- env.srv.Shutdown(ctx)
+		}()
+		time.Sleep(300 * time.Millisecond)
+		if _, err := f.ReadAt(buf, 50_000); err != nil {
+			t.Fatalf("read during shutdown: %v", err)
+		}
+		if !bytes.Equal(buf, data[50_000:51_000]) {
+			t.Error("data read during shutdown differs")
+		}
+		f.Close()
+		select {
+		case err := <-shutdown:
+			if err != nil {
+				t.Errorf("Shutdown: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Shutdown did not return after the file was closed")
+		}
+	})
+
+	t.Run("deadline", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		p := env.path("abandoned.bin")
+		f, err := c.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte("never closed")); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		if err := env.srv.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Shutdown returned %v, want a deadline error", err)
+		}
+		waitClosed(t, "the connection of the abandoned upload", c)
+		// The upload was aborted with the connection.
+		eventually(t, "write event of the abandoned upload", func() error {
+			if len(env.events.find(sssftp.EventWrite, p)) == 0 {
+				return errors.New("no write event yet")
+			}
+			return nil
+		})
+		if env.objectExists(t, "abandoned.bin") {
+			t.Error("an object was stored by an abandoned upload")
 		}
 	})
 }

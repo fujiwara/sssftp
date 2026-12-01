@@ -23,6 +23,9 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), signals()...)
 	defer stop()
+	// After the first signal, which starts the shutdown, the default
+	// handling is back: a second signal ends the process at once.
+	context.AfterFunc(ctx, stop)
 	if err := run(ctx, os.Args[1:]); err != nil {
 		slog.Error(err.Error())
 		os.Exit(1)
@@ -40,6 +43,7 @@ type options struct {
 	maxConns       int
 	maxUserConns   int
 	idleTimeout    time.Duration
+	shutdownWait   time.Duration
 	authFailures   int
 	authWindow     time.Duration
 	debug          bool
@@ -60,6 +64,7 @@ func parseOptions(args []string) (*options, error) {
 	fl.IntVar(&o.maxConns, "max-connections", 0, "connections served at once; 0 means no limit")
 	fl.IntVar(&o.maxUserConns, "max-connections-per-user", 0, "connections one user may have at once; 0 means no limit")
 	fl.DurationVar(&o.idleTimeout, "idle-timeout", 10*time.Minute, "close a connection with no SFTP request for this long; 0 disables")
+	fl.DurationVar(&o.shutdownWait, "shutdown-timeout", 30*time.Second, "on SIGTERM or SIGINT, wait this long for transfers in progress before closing their connections")
 	fl.IntVar(&o.authFailures, "auth-max-failures", 10, "failed authentication attempts allowed per remote address within -auth-failure-window; 0 disables the limit")
 	fl.DurationVar(&o.authWindow, "auth-failure-window", time.Minute, "time window of -auth-max-failures")
 	fl.BoolVar(&o.debug, "debug", false, "enable debug logging, including every SFTP request")
@@ -73,6 +78,9 @@ func parseOptions(args []string) (*options, error) {
 	}
 	if o.maxConns < 0 || o.maxUserConns < 0 {
 		return nil, errors.New("invalid -max-connections or -max-connections-per-user: must not be negative")
+	}
+	if o.shutdownWait < 0 {
+		return nil, fmt.Errorf("invalid -shutdown-timeout %v: must not be negative", o.shutdownWait)
 	}
 	if o.idleTimeout < 0 {
 		return nil, fmt.Errorf("invalid -idle-timeout %v: must not be negative", o.idleTimeout)
@@ -151,7 +159,26 @@ func run(ctx context.Context, args []string) error {
 		"access_key_login", o.accessKeyLogin,
 		"public_key_login", o.users != "",
 	)
-	return srv.Serve(ctx, l)
+	// ctx is done on the first SIGTERM or SIGINT. The server then stops
+	// accepting connections and lets transfers in progress finish.
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(context.Background(), l) }()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	logger.Info("shutting down", "timeout", o.shutdownWait.String())
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), o.shutdownWait)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		logger.Warn("closed connections with transfers in progress", "error", err)
+	}
+	if err := <-served; err != nil && !errors.Is(err, sssftp.ErrServerClosed) {
+		return err
+	}
+	logger.Info("stopped")
+	return nil
 }
 
 // loadHostKey reads the host key at path, creating it if it does not exist.

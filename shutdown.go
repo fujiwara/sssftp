@@ -1,0 +1,213 @@
+package sssftp
+
+import (
+	"context"
+	"errors"
+	"net"
+	"sync"
+	"time"
+)
+
+// ErrServerClosed is returned by Serve after Shutdown.
+var ErrServerClosed = errors.New("sssftp: server closed")
+
+// connState is what the Server knows of one connection for Shutdown.
+// A nil *connState tracks nothing.
+type connState struct {
+	nc net.Conn
+
+	mu       sync.Mutex
+	files    int  // open file and directory handles
+	loggedIn bool // the SSH handshake has completed
+	draining bool // close the connection once it has no open handle
+	// linger closes a draining connection a moment after its last handle
+	// was closed and nothing has been written to it since.
+	linger *time.Timer
+}
+
+// lingerDelay is how long a draining connection stays open after its last
+// handle was closed, and after each write that follows. The reply to the
+// close is written after the handler has returned, and the client must
+// still receive it: it tells whether the upload was stored.
+const lingerDelay = 100 * time.Millisecond
+
+// fileOpened counts a file or directory handle the client has opened. The
+// function it returns counts its close, once however often it is called.
+func (c *connState) fileOpened() (closed func()) {
+	if c == nil {
+		return func() {}
+	}
+	c.mu.Lock()
+	c.files++
+	c.mu.Unlock()
+	return sync.OnceFunc(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.files--
+		if c.draining && c.files == 0 {
+			c.closeSoon()
+		}
+	})
+}
+
+// closeSoon closes the connection after lingerDelay, unless a file is
+// opened in the meantime. The caller holds c.mu.
+func (c *connState) closeSoon() {
+	if c.linger != nil {
+		c.linger.Reset(lingerDelay)
+		return
+	}
+	c.linger = time.AfterFunc(lingerDelay, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.files == 0 {
+			c.nc.Close()
+		}
+	})
+}
+
+// wrote is told of each SFTP packet written to the client. While the
+// connection waits to be closed, a write puts the close off again, so that
+// the replies still being written are not cut short.
+func (c *connState) wrote() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.linger != nil && c.files == 0 {
+		c.linger.Reset(lingerDelay)
+	}
+}
+
+// setLoggedIn marks the handshake as complete. It reports false if the
+// connection is to be closed instead of served, because the server began
+// to shut down during the handshake.
+func (c *connState) setLoggedIn() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loggedIn = true
+	return !c.draining
+}
+
+// drain closes the connection now if it is not in the middle of a
+// transfer, and otherwise once its last open handle has been closed and
+// the reply to that has been sent.
+func (c *connState) drain() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.draining = true
+	if !c.loggedIn || c.files == 0 {
+		c.nc.Close()
+	}
+}
+
+// shutdownState is the part of a Server that Shutdown works on.
+// The zero value is ready to use.
+type shutdownState struct {
+	mu        sync.Mutex
+	closed    bool
+	listeners map[net.Listener]struct{}
+	conns     map[*connState]struct{}
+}
+
+func (s *shutdownState) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+// addListener registers l. It reports false after Shutdown.
+func (s *shutdownState) addListener(l net.Listener) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if s.listeners == nil {
+		s.listeners = make(map[net.Listener]struct{})
+	}
+	s.listeners[l] = struct{}{}
+	return true
+}
+
+func (s *shutdownState) removeListener(l net.Listener) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.listeners, l)
+}
+
+// addConn registers a connection that has just been accepted. It reports
+// false after Shutdown: the connection is then not to be served.
+func (s *shutdownState) addConn(c *connState) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if s.conns == nil {
+		s.conns = make(map[*connState]struct{})
+	}
+	s.conns[c] = struct{}{}
+	return true
+}
+
+func (s *shutdownState) removeConn(c *connState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.conns, c)
+}
+
+func (s *shutdownState) connCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns)
+}
+
+// Shutdown stops the server without cutting off transfers.
+//
+// It stops accepting connections, closes the connections that have no file
+// or directory open, and closes each of the others as soon as the client
+// has closed what it had open and has been sent the reply. It returns nil once every connection is
+// closed. If ctx is done before that, it closes the remaining connections,
+// which aborts their uploads, and returns the error of ctx.
+//
+// A connection is not given time for anything but the transfers in
+// progress: a client that would have gone on to its next file finds the
+// connection closed.
+//
+// After Shutdown, Serve returns ErrServerClosed and the Server cannot be
+// used again.
+func (s *Server) Shutdown(ctx context.Context) error {
+	st := &s.shutdown
+	st.mu.Lock()
+	st.closed = true
+	for l := range st.listeners {
+		l.Close()
+	}
+	conns := make([]*connState, 0, len(st.conns))
+	for c := range st.conns {
+		conns = append(conns, c)
+	}
+	st.mu.Unlock()
+
+	for _, c := range conns {
+		c.drain()
+	}
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for st.connCount() > 0 {
+		select {
+		case <-ctx.Done():
+			st.mu.Lock()
+			for c := range st.conns {
+				c.nc.Close()
+			}
+			st.mu.Unlock()
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
