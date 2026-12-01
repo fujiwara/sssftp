@@ -8,6 +8,7 @@ gateway uses. What a run showed is in
 ```console
 $ ./bench/run.sh                         # the default cases
 $ CASES="10:64 100:8" ./bench/run.sh     # connections:MiB per file
+$ SMALL_CASES="50:200:64" ./bench/run.sh # connections:files of each:KiB per file
 $ IDLE_CASES="5000" ./bench/run.sh       # connections that log in and do nothing
 $ GATEWAY_FLAGS="-idle-timeout 0" ./bench/run.sh    # extra flags for the gateway
 ```
@@ -35,6 +36,12 @@ gateway started for that phase:
 
 Uploads are sent with several writes in flight at once, as OpenSSH sends
 them, so the gateway reorders them.
+
+The cases of small files run the same two phases, with every connection
+transferring its files one after another. What they show is the cost of a
+file that is opened, written and closed, many times over.
+
+A list of cases set to the empty string is left out.
 
 ## What it does not show
 

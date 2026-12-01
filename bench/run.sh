@@ -5,12 +5,16 @@
 #
 #   ./bench/run.sh                      the default cases
 #   CASES="10:64 100:8" ./bench/run.sh  connections:MiB per file, per case
+#   SMALL_CASES="50:200:64" ./bench/run.sh  connections:files each:KiB per file
 set -euo pipefail
 
 PORT=${PORT:-7522}
 BACKEND_PORT=${BACKEND_PORT:-7570}
 # connections:size of each file in MiB. Each case stores connections x size.
 CASES=${CASES:-"1:1024 10:128 50:32 100:16"}
+# connections:files of each:size of each file in KiB. Each connection
+# transfers its files one after another.
+SMALL_CASES=${SMALL_CASES:-"50:200:64 50:200:1024"}
 # connections that log in and then do nothing, per case
 IDLE_CASES=${IDLE_CASES:-"100 1000"}
 # extra flags for the gateway, such as "-max-connections 10"
@@ -93,6 +97,23 @@ phase() { # MODE CONNECTIONS MIB
     stop_gateway
 }
 
+# One phase of small files: every connection transfers several, one after
+# another.
+small_phase() { # MODE CONNECTIONS FILES KIB
+    local mode=$1 conns=$2 files=$3 kib=$4 out idle seconds rate peak
+    start_gateway
+    idle=$(peak_mib)
+    out=$("$WORK/load" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
+        -host-key "$WORK/keys/host_key.pub" -dir /load/case -connections "$conns" \
+        -files "$files" -size $((kib * 1024)) -mode "$mode")
+    seconds=$(jq -er '.seconds * 10 | round / 10' <<<"$out")
+    rate=$(jq -er '.files_per_second | round' <<<"$out")
+    peak=$(peak_mib)
+    [ -n "$idle" ] && [ -n "$peak" ] || { echo "could not read the memory of the gateway" >&2; exit 1; }
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$conns" "$files" "$kib" "$seconds" "$rate" "$idle" "$peak" >> "$WORK/small.tsv"
+    stop_gateway
+}
+
 # Connections that are logged in and do nothing: what one costs to keep.
 idle_phase() { # CONNECTIONS
     local conns=$1 idle peak
@@ -120,6 +141,14 @@ for case in $CASES; do
     phase download "$conns" "$mib"
     rm -rf "$WORK/backend/load/case"
 done
+: > "$WORK/small.tsv"
+for case in $SMALL_CASES; do
+    IFS=: read -r conns files kib <<<"$case"
+    echo "    $conns connections, $files files of $kib KiB each"
+    small_phase upload "$conns" "$files" "$kib"
+    small_phase download "$conns" "$files" "$kib"
+    rm -rf "$WORK/backend/load/case"
+done
 
 {
     if [ -s "$WORK/idle.tsv" ]; then
@@ -128,13 +157,23 @@ done
         awk -F'\t' '{ printf "| %d | %d MiB | %d KiB |\n", $1, $3, ($3 - $2) * 1024 / $1 }' "$WORK/idle.tsv"
         echo
     fi
-    echo "| Transfers | Connections | File size | Time | Throughput | Peak memory of the gateway | Per connection |"
-    echo "|---|---|---|---|---|---|---|"
-    awk -F'\t' '{
-        printf "| %s | %d | %d MiB | %s s | %d MiB/s | %d MiB | %.1f MiB |\n", $1, $2, $3, $4, $5, $7, ($7 - $6) / $2
-    }' "$WORK/results.tsv"
-    echo
-    echo "Peak memory is the peak resident set size (VmHWM) of the gateway process, which is started anew for each row. Per connection is that peak less the $(awk -F'\t' 'NR == 1 { print $6 }' "$WORK/results.tsv") MiB of an idle gateway, divided by the connections."
+    if [ -s "$WORK/results.tsv" ]; then
+        echo "| Transfers | Connections | File size | Time | Throughput | Peak memory of the gateway | Per connection |"
+        echo "|---|---|---|---|---|---|---|"
+        awk -F'\t' '{
+            printf "| %s | %d | %d MiB | %s s | %d MiB/s | %d MiB | %.1f MiB |\n", $1, $2, $3, $4, $5, $7, ($7 - $6) / $2
+        }' "$WORK/results.tsv"
+        echo
+    fi
+    if [ -s "$WORK/small.tsv" ]; then
+        echo "| Transfers | Connections | Files of each | File size | Time | Files per second | Peak memory of the gateway | Per connection |"
+        echo "|---|---|---|---|---|---|---|---|"
+        awk -F'\t' '{
+            printf "| %s | %d | %d | %d KiB | %s s | %d | %d MiB | %.1f MiB |\n", $1, $2, $3, $4, $5, $6, $8, ($8 - $7) / $2
+        }' "$WORK/small.tsv"
+        echo
+    fi
+    echo "Peak memory is the peak resident set size (VmHWM) of the gateway process, which is started anew for each row. Per connection is that peak less the memory of the gateway before the transfers, divided by the connections."
 } > "$WORK/report.md"
 cat "$WORK/report.md"
 echo "report: $WORK/report.md"

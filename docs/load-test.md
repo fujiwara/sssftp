@@ -11,7 +11,7 @@ a running process.
 2026-12-01, on one Linux machine with 16 cores and 15 GiB of memory: the
 load program, the gateway (the reference server with its default settings,
 Go 1.27.3) and versitygw 1.11.0 with its POSIX backend on a local disk,
-connected over the loopback interface. Each connection transfers one file.
+connected over the loopback interface. Each connection transfers one file in the first table.
 
 | Transfers | Connections | File size | Time | Throughput | Peak memory of the gateway | Per connection |
 |---|---|---|---|---|---|---|
@@ -35,6 +35,16 @@ Connections that are logged in, have an SFTP session, and do nothing:
 | 100 | 36 MiB | 194 KiB |
 | 1000 | 147 MiB | 133 KiB |
 
+Small files, each connection sending or fetching 200 of them one after
+another:
+
+| Transfers | Connections | Files of each | File size | Time | Files per second | Peak memory of the gateway | Per connection |
+|---|---|---|---|---|---|---|---|
+| upload | 50 | 200 | 64 KiB | 8.4 s | 1188 | 56 MiB | 0.8 MiB |
+| download | 50 | 200 | 64 KiB | 4.3 s | 2306 | 65 MiB | 1.0 MiB |
+| upload | 50 | 200 | 1024 KiB | 24.2 s | 413 | 209 MiB | 3.8 MiB |
+| download | 50 | 200 | 1024 KiB | 18.8 s | 532 | 156 MiB | 2.8 MiB |
+
 The figures move from run to run. Over three runs the single large upload
 peaked between 52 and 63 MiB per connection, and the other rows stayed
 within a few MiB of these.
@@ -53,6 +63,15 @@ memory the Go runtime has not collected yet, and what the SSH, SFTP and S3
 libraries use. So the bound of the design is not a bound of the process.
 For an instance that serves large uploads, plan about 65 MiB per upload
 that can run at once.
+
+**A small file costs about its size, not a part.** Fifty connections
+sending files of 64 KiB took 56 MiB together. The buffer of the first part
+of an upload starts at 64 KiB and grows with what is written. Before it
+did, the same case took 676 MiB and was a third slower: every file had a
+buffer of 8 MiB allocated for it. The 65 MiB above is for uploads of files
+larger than a few parts; a connection sending files of 1 MiB took about
+4 MiB. See
+[ADR 0032](ADR/0032-first-part-buffer-grows.md).
 
 **A download costs about 20 MiB**, and 26 MiB for the single fast one. Of that, the gateway's own buffer for the file is 9 MiB.
 

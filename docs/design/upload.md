@@ -30,6 +30,8 @@ Close --> CompleteMultipartUpload
 
 A file that never fills one part is sent with a single PutObject on close, without a multipart upload. This includes empty files.
 
+The buffer of the first part starts at 64 KiB and doubles as it fills, up to the part size. Most files are smaller than a part, and one that is should hold memory for what it contains, not for a part. A file that fills the first part has shown that it is large: its other parts are allocated at their size at once. See [ADR 0032](../ADR/0032-first-part-buffer-grows.md).
+
 ## Part size
 
 Every part has 8 MiB by default. S3 allows 10,000 parts per upload, so the largest file is then 80,000 MiB (about 78 GiB). A write beyond the last part fails.
