@@ -206,10 +206,13 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	stop := context.AfterFunc(ctx, func() { nc.Close() })
 	defer stop()
 
-	logger := s.logger().With("remote_addr", nc.RemoteAddr().String())
+	// Nothing is asked of nc before the connection is counted, known to
+	// Shutdown and under the handshake timeout: with a listener that
+	// reads a PROXY protocol header, even RemoteAddr waits for the peer.
 	if !s.limits.acquire(s.MaxConnections) {
-		logger.WarnContext(ctx, "connection refused: too many connections", "max_connections", s.MaxConnections)
 		nc.Close()
+		s.logger().WarnContext(ctx, "connection refused: too many connections",
+			"remote_addr", nc.RemoteAddr().String(), "max_connections", s.MaxConnections)
 		return
 	}
 	defer s.limits.release()
@@ -234,6 +237,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	stopHandshakeTimeout := context.AfterFunc(handshakeCtx, func() { nc.Close() })
 	defer stopHandshakeTimeout()
 
+	logger := s.logger().With("remote_addr", nc.RemoteAddr().String())
 	limiter := s.AuthLimiter
 	if limiter != nil && !limiter.Allow(handshakeCtx, &AuthRequest{RemoteAddr: nc.RemoteAddr()}) {
 		logger.InfoContext(ctx, "connection refused by the authentication limit")

@@ -85,7 +85,7 @@ What counts as a failure:
 
 `MemoryAuthLimiter` is the implementation that ships with the library. It allows a remote address a number of failures within a time window and refuses the address while it has that many. A refused attempt is not a failure, and a success does not clear failures.
 
-Its state belongs to one process. Behind a load balancer each instance counts on its own, and the server must see the client's address rather than the balancer's. A deployment that needs one count for all instances implements `AuthLimiter` on a shared store. See [ADR 0018](../ADR/0018-authentication-rate-limit.md).
+Its state belongs to one process. Behind a load balancer each instance counts on its own, and the server must see the client's address rather than the balancer's, which takes the PROXY protocol ([architecture.md](architecture.md#behind-a-load-balancer)). A deployment that needs one count for all instances implements `AuthLimiter` on a shared store. See [ADR 0018](../ADR/0018-authentication-rate-limit.md).
 
 ## Reference server
 

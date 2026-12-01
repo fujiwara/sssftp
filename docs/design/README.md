@@ -29,6 +29,5 @@ Included:
 Designed for but not implemented yet:
 
 - LOGICAL-style path mappings (chroot, virtual directories)
-- PROXY protocol
 - Audit event delivery beyond logging
 - Metrics and traces
