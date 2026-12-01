@@ -44,9 +44,20 @@ followed by a delete:
 - a file larger than 5 GiB cannot be renamed at all, so its upload fails
   at the very end.
 
-The temporary name buys nothing here either. Its purpose is that nobody
-sees a half-written file, and the gateway already stores a file only when
-it is closed.
+The temporary name buys less here than on a filesystem. Its main purpose
+is that nobody sees a half-written file, and the gateway already stores a
+file only when it is closed: an upload that is cut off by a lost
+connection leaves nothing behind and the previous file as it was.
+
+One protection is given up with it. The gateway cannot tell a file that
+the client closed because it was complete from one that the client closed
+because it gave up, for example when it could not read the rest of the
+local file or the user canceled the transfer. Either way the close stores
+what was received. Under a temporary name that is a leftover to delete.
+Under the final name it replaces the previous file with an incomplete
+one, even if the client then removes it. Where an existing file must
+never be lost to a failed upload, keep the temporary name for files up to
+5 GiB, or upload under a name of your own and rename.
 
 Turn it off:
 
@@ -56,7 +67,7 @@ Turn it off:
 | rclone | `--inplace`, or `RCLONE_INPLACE=true` |
 
 With the setting, each client writes the file under its final name and
-sends no rename. The compatibility run has both clients with and without
+sends no rename, at the price described above. The compatibility run has both clients with and without
 it (`winscp-direct`, `rclone-inplace`).
 
 AWS Transfer Family gives the same advice for WinSCP with Amazon S3
