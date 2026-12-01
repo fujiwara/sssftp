@@ -28,7 +28,8 @@ on both.
 All of them pass every scenario they have the commands for, with their
 default settings, except resuming an upload, which the gateway does not
 support ([below](#resuming-an-upload)). WinSCP and rclone work better with one setting changed
-([below](#winscp-and-rclone-turn-off-uploads-to-a-temporary-name)). `scp` only copies, and curl has no recursive upload.
+([below](#winscp-and-rclone-turn-off-uploads-to-a-temporary-name)), and rclone has one that must stay at its default
+([below](#rclone-leave-the-chunk-size-at-32k)). `scp` only copies, and curl has no recursive upload.
 sshfs passes with one thing to know, [below](#sshfs-a-file-is-stored-after-the-program-that-wrote-it-returns).
 
 ## WinSCP and rclone: turn off uploads to a temporary name
@@ -76,6 +77,35 @@ storage, for the same reasons.
 
 With rclone, the S3 backend is the better choice where the user has S3
 credentials: it speaks to the storage directly.
+
+## rclone: leave the chunk size at 32k
+
+The gateway answers a read with at most 32 KiB, whatever the client asked
+for. The protocol allows a short answer, and a client is meant to ask
+again for the rest: OpenSSH's `sftp` does, also when told to ask for more
+(`-B`).
+
+rclone with `--sftp-chunk-size` above its default of `32k` does not. Its
+SFTP library (`pkg/sftp`) takes the short answer as the end of the file,
+and the download fails with "corrupted on transfer: sizes differ".
+rclone notices and keeps nothing, so no wrong file is left. Leave the
+option at its default, as rclone's own documentation says for servers
+other than OpenSSH. Uploads are not affected.
+
+Other programs that use `pkg/sftp` as their client with a larger packet
+size (`MaxPacketUnchecked`) can be worse off: the library can hand back a
+part of the file without an error
+([pkg/sftp#658](https://github.com/pkg/sftp/issues/658),
+[#677](https://github.com/pkg/sftp/issues/677)). A correction is under
+review there. Until it is released, such a program must use the default
+packet size of 32 KiB with the gateway, or check the size of what it
+downloaded.
+
+The limit is that of the SFTP library the gateway is built on, and other
+servers built on it (SFTPGo, MinIO, `rclone serve sftp`) have the same.
+The gateway keeps it: larger requests would arrive further out of order
+than it keeps data for, and each would then cost a request to the storage
+service ([ADR 0036](ADR/0036-read-window-is-a-ring.md)).
 
 ## Resuming an upload
 
