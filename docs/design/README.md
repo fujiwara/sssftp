@@ -13,6 +13,7 @@ sssftp is a library. A service operator embeds it in their own server binary and
 | [authentication.md](authentication.md) | SSH authentication, the authenticator interfaces, how S3 credentials reach the gateway |
 | [filesystem.md](filesystem.md) | Path namespace, mapping of SFTP operations to S3, reads |
 | [upload.md](upload.md) | Writes: in-memory reordering and streaming multipart upload |
+| [security.md](security.md) | What is exposed, SSH algorithms, limits, what is logged, what the deployment must do |
 | [observability.md](observability.md) | Logs, audit events, metrics and traces |
 | [testing.md](testing.md) | Local verification and integration tests |
 
