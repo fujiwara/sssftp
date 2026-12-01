@@ -147,8 +147,14 @@ func (h *handler) refused(req *sftp.Request, err error, level slog.Level) error 
 // context to make the operation's S3 calls with, and the function to call
 // once with its outcome.
 func (h *handler) observe(ctx context.Context, name, path, target string) (context.Context, func(err error, bytes int64)) {
-	ctx, end := h.observer.OperationStarted(ctx, &Operation{Name: name, User: h.user, Tenant: h.tenant, Path: path, Target: target})
+	ctx, end := h.observeResult(ctx, name, path, target)
 	return ctx, func(err error, bytes int64) { end(OperationResult{Err: err, Bytes: bytes}) }
+}
+
+// observeResult is observe for an operation that has more to tell than
+// its error and its bytes.
+func (h *handler) observeResult(ctx context.Context, name, path, target string) (context.Context, func(OperationResult)) {
+	return h.observer.OperationStarted(ctx, &Operation{Name: name, User: h.user, Tenant: h.tenant, Path: path, Target: target})
 }
 
 func unsupported(what string) error {
@@ -251,16 +257,16 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	defer h.act.begin()()
 	// The operation lasts until the file is closed, so its context is the
 	// connection's, not the request's.
-	ctx, end := h.observe(h.ctx, OpRead, req.Filepath, "")
+	ctx, end := h.observeResult(h.ctx, OpRead, req.Filepath, "")
 	r, err := h.openRead(ctx, req, end)
 	if err != nil {
-		end(err, 0)
+		end(OperationResult{Err: err})
 		return nil, err
 	}
 	return r, nil
 }
 
-func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(error, int64)) (_ *reader, err error) {
+func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(OperationResult)) (_ *reader, err error) {
 	// A file that could not be opened is an event too: an audit wants
 	// the attempts that failed.
 	path := req.Filepath
@@ -285,9 +291,9 @@ func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(erro
 		closed()
 		return nil, sftpError(err)
 	}
-	r := newReader(ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64, err error) {
+	r := newReader(ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64, streams int, err error) {
 		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n, Err: err})
-		end(err, n)
+		end(OperationResult{Err: err, Bytes: n, Streams: streams})
 		closed()
 	})
 	r.act = h.act

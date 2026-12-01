@@ -219,9 +219,12 @@ func TestObserverOperations(t *testing.T) {
 
 	// An operation that ends with a bare EOF has succeeded.
 	_, endRead := tel.observer.OperationStarted(ctx, &sssftp.Operation{Name: sssftp.OpRead, User: "alice", Path: "/bucket/file"})
-	endRead(sssftp.OperationResult{Err: io.EOF, Bytes: 10})
+	endRead(sssftp.OperationResult{Err: io.EOF, Bytes: 10, Streams: 3})
 	if got := tel.sum(t, "sssftp.operations", op("read"), outcome("ok")); got != 1 {
 		t.Errorf("sssftp.operations{read,ok} = %d, want 1", got)
+	}
+	if got := tel.sum(t, "sssftp.read.streams"); got != 3 {
+		t.Errorf("sssftp.read.streams = %d, want 3", got)
 	}
 
 	spans := tel.spans.Ended()
@@ -231,6 +234,9 @@ func TestObserverOperations(t *testing.T) {
 	write, stat, rename, read := spans[0], spans[1], spans[2], spans[3]
 	if read.Status().Code == codes.Error || len(read.Events()) != 0 {
 		t.Error("the span of an operation that ended with a bare EOF is an error")
+	}
+	if !hasAttributes(attribute.NewSet(read.Attributes()...), []attribute.KeyValue{attribute.Int("sssftp.streams", 3)}) {
+		t.Error("the read span lacks its streams")
 	}
 	if write.Name() != "sftp.write" || stat.Name() != "sftp.stat" || rename.Name() != "sftp.rename" {
 		t.Errorf("span names: %s, %s, %s", write.Name(), stat.Name(), rename.Name())

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -117,7 +118,7 @@ func TestReaderEOF(t *testing.T) {
 func TestReaderTransferError(t *testing.T) {
 	api := &fakeGetObjectAPI{data: randomBytes(t, 1000)}
 	var closeErr error
-	r := newReader(t.Context(), api, "bucket", "key", 1000, func(_ int64, err error) { closeErr = err })
+	r := newReader(t.Context(), api, "bucket", "key", 1000, func(_ int64, _ int, err error) { closeErr = err })
 	if _, err := r.ReadAt(make([]byte, 100), 0); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func TestReaderTransferError(t *testing.T) {
 	}
 
 	readErr := errors.New("read failed")
-	r = newReader(t.Context(), api, "bucket", "key", 1000, func(_ int64, err error) { closeErr = err })
+	r = newReader(t.Context(), api, "bucket", "key", 1000, func(_ int64, _ int, err error) { closeErr = err })
 	r.mu.Lock()
 	r.failed(readErr)
 	r.mu.Unlock()
@@ -155,7 +156,7 @@ func TestReaderBufferIsBounded(t *testing.T) {
 		if !bytes.Equal(buf, api.data[off:off+int64(len(buf))]) {
 			t.Fatalf("%s: data read at offset %d differs from the object", what, off)
 		}
-		if c := cap(r.buf); c > maxReadBuffer {
+		if c := len(r.buf); c > maxReadBuffer {
 			t.Fatalf("%s: the buffer has %d bytes of capacity after a read at offset %d, want at most %d", what, c, off, maxReadBuffer)
 		}
 	}
@@ -198,11 +199,11 @@ func TestReaderLargeRequestAcrossTheBuffer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 8 MiB from 5 MiB before the end of what is buffered: more than the
+	// 8 MiB from 3 MiB before the end of what is buffered: more than the
 	// buffer has room for, so room is made, and not at the cost of the
-	// 5 MiB the request begins with
+	// 3 MiB the request begins with
 	large := make([]byte, 8*1024*1024)
-	start := off - 5*1024*1024
+	start := off - 3*1024*1024
 	if _, err := r.ReadAt(large, start); err != nil {
 		t.Fatalf("ReadAt(offset=%d, %d bytes): %v", start, len(large), err)
 	}
@@ -222,5 +223,94 @@ func TestReaderEmpty(t *testing.T) {
 	}
 	if api.gets != 0 {
 		t.Errorf("GetObject was called %d times, want 0", api.gets)
+	}
+}
+
+// The buffer starts small and grows with what is read, to no more than the
+// file.
+func TestReaderBufferGrows(t *testing.T) {
+	const size = 3 * 1024 * 1024
+	r, api := newTestReader(t, size)
+	defer r.Close()
+	buf := make([]byte, 32*1024)
+	if _, err := r.ReadAt(buf, 0); err != nil {
+		t.Fatal(err)
+	}
+	if c := len(r.buf); c != readInitialBuffer {
+		t.Errorf("the buffer has %d bytes after the first read, want %d", c, readInitialBuffer)
+	}
+	got, err := io.ReadAll(io.NewSectionReader(r, 0, size))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, api.data) {
+		t.Error("data read differs from the object")
+	}
+	if c := len(r.buf); c != size {
+		t.Errorf("the buffer has %d bytes after the file was read, want its size, %d", c, size)
+	}
+	if api.gets != 1 {
+		t.Errorf("GetObject was called %d times, want 1", api.gets)
+	}
+}
+
+// Requests that arrive as far out of order as the window is large are
+// served from one stream, with requests of every size and the ring
+// wrapping many times.
+func TestReaderOutOfOrderWithinTheWindow(t *testing.T) {
+	const size = 40*1024*1024 + 4567
+	r, api := newTestReader(t, size)
+	defer r.Close()
+	rng := rand.New(rand.NewPCG(1, 2))
+	// Cut the file into requests, and scramble them within stretches of
+	// half the window. The first request stays first: a stream starts
+	// near the request that opens it.
+	type span struct{ off, n int }
+	var spans []span
+	for off := 0; off < size; {
+		n := min(1+rng.IntN(64*1024), size-off)
+		spans = append(spans, span{off, n})
+		off += n
+	}
+	for i := 1; i < len(spans); {
+		j := i
+		for j < len(spans) && spans[j].off-spans[i].off < readWindow/2 {
+			j++
+		}
+		rng.Shuffle(j-i, func(a, b int) { spans[i+a], spans[i+b] = spans[i+b], spans[i+a] })
+		i = j
+	}
+	got := make([]byte, size)
+	for _, s := range spans {
+		if n, err := r.ReadAt(got[s.off:s.off+s.n], int64(s.off)); n != s.n || (err != nil && err != io.EOF) {
+			t.Fatalf("ReadAt(offset=%d, %d bytes) = %d, %v", s.off, s.n, n, err)
+		}
+		if c := len(r.buf); c > maxReadBuffer {
+			t.Fatalf("the buffer has %d bytes, want at most %d", c, maxReadBuffer)
+		}
+	}
+	if !bytes.Equal(got, api.data) {
+		t.Error("data read differs from the object")
+	}
+	if api.gets != 1 {
+		t.Errorf("GetObject was called %d times, want 1", api.gets)
+	}
+}
+
+// The number of streams a download took is reported when the file is
+// closed.
+func TestReaderCountsStreams(t *testing.T) {
+	api := &fakeGetObjectAPI{data: randomBytes(t, 20*1024*1024)}
+	streams := -1
+	r := newReader(t.Context(), api, "bucket", "key", int64(len(api.data)), func(_ int64, n int, _ error) { streams = n })
+	buf := make([]byte, 1000)
+	for _, off := range []int64{0, 1000, 15 * 1024 * 1024, 100} {
+		if _, err := r.ReadAt(buf, off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Close()
+	if streams != 3 {
+		t.Errorf("the download is reported with %d streams, want 3", streams)
 	}
 }

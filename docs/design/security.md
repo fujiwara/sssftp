@@ -53,7 +53,7 @@ The library implements the strict key exchange extension against the Terrapin at
 
 ### What one connection can take
 
-An open file holds memory for as long as it is open, whether anything moves or not: up to about 24 MiB for a file opened for writing (the part being filled, and data written ahead of it), and up to 9 MiB for one opened for reading. A client does not have to send much to hold it, and a byte now and then keeps the idle timeout away.
+An open file holds memory for as long as it is open, whether anything moves or not: up to about 24 MiB for a file opened for writing (the part being filled, and data written ahead of it), and up to 4 MiB for one opened for reading. A client does not have to send much to hold it, and a byte now and then keeps the idle timeout away.
 
 So the files a connection may have open are limited, over all its sessions: `MaxOpenFiles`, 32 by default. With it and the other defaults, the buffers of one connection come to about 0.8 GiB if it holds 32 uploads without sending them on, and to about 1.3 GiB if all 32 also have parts on their way to S3 (40 MiB each). The process uses more than its buffers, up to about 65 MiB for an upload in the load test, which makes about 2 GiB for such a connection. Larger parts (`Server.PartSize`), more concurrent parts or a larger reorder buffer raise all of this in proportion. It takes intent to get there. Without it, one user with a valid account could take all the memory of an instance and with it the service of every other tenant. See [ADR 0030](../ADR/0030-limits-on-open-files-and-uploads.md).
 
@@ -61,7 +61,7 @@ Sessions are limited for the same reason, and because each has workers of its ow
 
 ### What the server can take
 
-`MaxOpenFiles` bounds a connection, and `MaxConnections` the number of connections. Their product is far more than an instance has. What an operator can plan with is `MaxUploads`, the uploads in progress at once on the whole server: memory is then about that many times 65 MiB, plus about 20 MiB for each download and 0.2 MiB for each connection ([load-test.md](../load-test.md)). An upload past the limit is refused when its file is opened, and the client can try again.
+`MaxOpenFiles` bounds a connection, and `MaxConnections` the number of connections. Their product is far more than an instance has. What an operator can plan with is `MaxUploads`, the uploads in progress at once on the whole server: memory is then about that many times 65 MiB, plus about 10 MiB for each download and 0.2 MiB for each connection ([load-test.md](../load-test.md)). An upload past the limit is refused when its file is opened, and the client can try again.
 
 A deployment exposed to users it does not trust needs `MaxConnections`, `MaxUploads`, and a memory limit on the process, with `GOMEMLIMIT` set somewhat below that limit so that the Go runtime collects before the process is killed ([load-test.md](../load-test.md#what-it-shows)).
 

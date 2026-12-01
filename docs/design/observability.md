@@ -63,6 +63,7 @@ The reference server does this with `-otel`. It exports over OTLP/HTTP, and wher
 | `sssftp.operations.active` | up-down counter | `{operation}` | `sssftp.operation` | Operations in progress. For `read` and `write`, the open transfers |
 | `sssftp.operation.duration` | histogram | `s` | `sssftp.operation`, `sssftp.outcome` | Duration of operations |
 | `sssftp.transfer.bytes` | counter | `By` | `sssftp.direction` | Bytes read from or written to files |
+| `sssftp.read.streams` | counter | `{stream}` | | Streams that reads of files took from the storage service: GetObject calls |
 
 Attribute values:
 
@@ -78,6 +79,7 @@ Things to know when reading them:
 
 - `sssftp.logins` with `failure` counts each wrong password, and once a connection that ends without a login after it offered a public key. It is not the number of connections that failed to log in.
 - `sssftp.transfer.bytes` is counted when a file is closed, not while it is transferred. A large transfer shows as one step at its end.
+- `sssftp.read.streams` is counted when a file is closed too. A file read from start to end takes one stream, so against `sssftp.operations` of `read` it should stay near one. Well above one means clients that seek, or that send their requests further out of order than the server keeps data for ([filesystem.md](filesystem.md#reads)): every such request is a GetObject of its own.
 - `not_found` is a normal outcome of `stat`: clients ask whether a path exists before they create it.
 - `connection_lost` on a `write` is an upload that was aborted because the connection ended.
 - `limit_exceeded` is an open that was refused because the connection, the tenant or the server had as many files open or uploads in progress as it may. A steady rate of it means a limit is too low for the load, or someone is testing it.
@@ -85,7 +87,7 @@ Things to know when reading them:
 
 ### Traces
 
-Each operation is a span named `sftp.<operation>`, of kind server, with the attributes `sssftp.operation`, `sssftp.user`, `sssftp.path`, `sssftp.outcome`, and where they apply `sssftp.tenant`, `sssftp.target` (rename) and `sssftp.bytes` (read, write).
+Each operation is a span named `sftp.<operation>`, of kind server, with the attributes `sssftp.operation`, `sssftp.user`, `sssftp.path`, `sssftp.outcome`, and where they apply `sssftp.tenant`, `sssftp.target` (rename), `sssftp.bytes` (read, write) and `sssftp.streams` (read).
 
 With `ConfigureS3` set, each S3 call made for an operation is a child span, from the AWS SDK's own instrumentation: the parts of a multipart upload under the `sftp.write` span, the ranged reads under `sftp.read`.
 

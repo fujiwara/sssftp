@@ -16,17 +16,18 @@ connected over the loopback interface. Each connection transfers one file in the
 | Transfers | Connections | File size | Time | Throughput | Peak memory of the gateway | Per connection |
 |---|---|---|---|---|---|---|
 | upload | 1 | 1024 MiB | 6.8 s | 150 MiB/s | 80 MiB | 63.0 MiB |
-| download | 1 | 1024 MiB | 5.5 s | 186 MiB/s | 43 MiB | 26.0 MiB |
+| download | 1 | 1024 MiB | 5.5 s | 188 MiB/s | 36 MiB | 19.0 MiB |
 | upload | 10 | 128 MiB | 2.6 s | 497 MiB/s | 395 MiB | 37.8 MiB |
-| download | 10 | 128 MiB | 1.6 s | 819 MiB/s | 214 MiB | 19.7 MiB |
+| download | 10 | 128 MiB | 1.6 s | 806 MiB/s | 132 MiB | 11.5 MiB |
 | upload | 50 | 32 MiB | 3.2 s | 496 MiB/s | 1445 MiB | 28.6 MiB |
-| download | 50 | 32 MiB | 1.9 s | 846 MiB/s | 941 MiB | 18.5 MiB |
+| download | 50 | 32 MiB | 1.8 s | 874 MiB/s | 505 MiB | 9.8 MiB |
 | upload | 100 | 16 MiB | 3.0 s | 537 MiB/s | 2132 MiB | 21.1 MiB |
-| download | 100 | 16 MiB | 2.0 s | 814 MiB/s | 1753 MiB | 17.4 MiB |
+| download | 100 | 16 MiB | 2.0 s | 814 MiB/s | 915 MiB | 9.0 MiB |
 
 Peak memory is the peak resident set size of the gateway process, which is
 started anew for each row. Per connection is that peak less the 17 MiB of
-an idle gateway, divided by the connections.
+an idle gateway, divided by the connections. The rows of downloads are
+of 2026-12-02, after the buffer of a download was made smaller (see below).
 
 Connections that are logged in, have an SFTP session, and do nothing:
 
@@ -110,7 +111,7 @@ killed for memory it would have been able to free. It is a target the
 runtime works towards, not a guarantee: `MaxUploads` is still what bounds
 the memory that is in use.
 
-**A download costs about 20 MiB**, and 26 MiB for the single fast one. Of that, the gateway's own buffer for the file is 9 MiB.
+**A download costs about 10 MiB**, and 19 MiB for the single fast one. Of that, the gateway's own buffer for the file is 4 MiB. With `GOGC=25` the hundred downloads took 7 MiB each instead of 9, so about 2 MiB is what the garbage collector lets the heap grow by, and the remaining 3 MiB, of SSH, SFTP and the HTTP client, was not looked into.
 
 **A connection that does nothing costs 130 to 200 KiB.** That is the
 buffers of SSH, the workers of the SFTP session, and the S3 client of the
@@ -141,6 +142,15 @@ few megabytes. The gateway made a new buffer every few megabytes it read.
 It now keeps one buffer per open file. That halved the memory of a download
 and raised the throughput of downloads by about half (from 522 to
 819 MiB/s with ten connections).
+
+That buffer was 9 MiB: a window of 4 MiB of what was last read, let grow to
+twice that before the older half was dropped. It is now a ring of 4 MiB, in
+which new data overwrites the oldest, and it grows as the file is read.
+That halved the memory of a download again, from about 20 MiB to about 10,
+at the same throughput. The window itself could not be made smaller: the
+clients decide how far out of order requests arrive, and rclone and
+paramiko need 2 and 3 MiB of it. See
+[ADR 0036](ADR/0036-read-window-is-a-ring.md).
 
 The same idea was tried for uploads, keeping the buffers of uploaded parts
 for the parts to come. It made no measurable difference and was not kept.
