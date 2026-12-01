@@ -12,14 +12,22 @@ type EventType string
 
 // Event types.
 const (
-	EventLogin  EventType = "login"
-	EventLogout EventType = "logout"
-	EventRead   EventType = "read"
-	EventWrite  EventType = "write"
-	EventRemove EventType = "remove"
-	EventMkdir  EventType = "mkdir"
-	EventRmdir  EventType = "rmdir"
-	EventRename EventType = "rename"
+	EventLogin EventType = "login"
+	// EventLoginFailed is an authentication that failed: a wrong
+	// password, each time, or a connection that offered public keys and
+	// ended without a login, once. Err says no more than that it failed.
+	EventLoginFailed EventType = "login_failed"
+	// EventLoginRefused is a login that authenticated and was then
+	// closed because the user or the tenant had as many connections as
+	// it may. Err names the limit.
+	EventLoginRefused EventType = "login_refused"
+	EventLogout       EventType = "logout"
+	EventRead         EventType = "read"
+	EventWrite        EventType = "write"
+	EventRemove       EventType = "remove"
+	EventMkdir        EventType = "mkdir"
+	EventRmdir        EventType = "rmdir"
+	EventRename       EventType = "rename"
 	// EventHomeUnavailable reports, after a login, that the home directory
 	// of the user does not exist or cannot be reached with the user's
 	// credentials. The login is not refused. Path is the home directory
@@ -36,15 +44,21 @@ type Event struct {
 	Tenant     string
 	RemoteAddr net.Addr
 	// ClientVersion is the SSH version string of the client, such as
-	// "SSH-2.0-OpenSSH_9.6". It is set on login events.
+	// "SSH-2.0-OpenSSH_9.6". It is set on login events, where it is
+	// known.
 	ClientVersion string
+	// Method is how the user authenticated or tried to: "publickey" or
+	// "password". It is set on login events.
+	Method string
 	// Path is the SFTP path the operation applied to.
 	Path string
 	// Target is the destination path of a rename.
 	Target string
 	// Bytes is the number of bytes transferred by a read or write.
 	Bytes int64
-	// Err is the error of a failed operation, or nil.
+	// Err is the error of a failed operation, or nil. A read or a write
+	// has one when the file could not be opened, and when the transfer
+	// failed or was cut off.
 	Err error
 }
 
@@ -72,6 +86,9 @@ func (h logEventHook) HandleEvent(ctx context.Context, ev *Event) {
 	}
 	if ev.ClientVersion != "" {
 		attrs = append(attrs, slog.String("client_version", ev.ClientVersion))
+	}
+	if ev.Method != "" {
+		attrs = append(attrs, slog.String("method", ev.Method))
 	}
 	if ev.Path != "" {
 		attrs = append(attrs, slog.String("path", ev.Path))

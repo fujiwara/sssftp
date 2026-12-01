@@ -133,10 +133,12 @@ func (h *handler) handlers() sftp.Handlers {
 var errTooManyUploads = fmt.Errorf("too many uploads in progress on the server: %w", errors.Join(sftp.ErrSSHFxFailure, ErrLimitExceeded))
 
 // refused logs that an open was refused because of a limit, which an
-// operator wants to know of, and returns err.
-func (h *handler) refused(req *sftp.Request, err error) error {
+// operator wants to know of, and returns err. The open of a file has an
+// event that says so, and is logged at debug level; that of a directory
+// has none, and is logged as a warning.
+func (h *handler) refused(req *sftp.Request, err error, level slog.Level) error {
 	if errors.Is(err, ErrLimitExceeded) {
-		h.logger.LogAttrs(h.ctx, slog.LevelWarn, "open refused", slog.String("path", req.Filepath), slog.String("error", err.Error()))
+		h.logger.LogAttrs(h.ctx, level, "open refused", slog.String("path", req.Filepath), slog.String("error", err.Error()))
 	}
 	return err
 }
@@ -258,16 +260,25 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	return r, nil
 }
 
-func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(error, int64)) (*reader, error) {
+func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(error, int64)) (_ *reader, err error) {
+	// A file that could not be opened is an event too: an audit wants
+	// the attempts that failed.
+	path := req.Filepath
+	defer func() {
+		if err != nil {
+			h.emit(&Event{Type: EventRead, Path: path, Err: err})
+		}
+	}()
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
 	}
+	path = loc.String()
 	// The handle is counted before S3 is asked, so that an open past the
 	// limit costs nothing there.
 	closed, err := h.conn.fileOpened()
 	if err != nil {
-		return nil, h.refused(req, err)
+		return nil, h.refused(req, err, slog.LevelDebug)
 	}
 	head, err := h.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &loc.Bucket, Key: &loc.Key})
 	if err != nil {
@@ -275,7 +286,7 @@ func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(erro
 		return nil, sftpError(err)
 	}
 	r := newReader(ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64, err error) {
-		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n})
+		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n, Err: err})
 		end(err, n)
 		closed()
 	})
@@ -299,11 +310,18 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 	return u, nil
 }
 
-func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(error, int64)) (*uploader, error) {
+func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(error, int64)) (_ *uploader, err error) {
+	path := req.Filepath
+	defer func() {
+		if err != nil {
+			h.emit(&Event{Type: EventWrite, Path: path, Err: err})
+		}
+	}()
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
 	}
+	path = loc.String()
 	if req.Pflags().Append {
 		return nil, unsupported("append")
 	}
@@ -311,14 +329,14 @@ func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(err
 	// an open past a limit costs nothing there.
 	closed, err := h.conn.fileOpened()
 	if err != nil {
-		return nil, h.refused(req, err)
+		return nil, h.refused(req, err, slog.LevelDebug)
 	}
 	releaseUpload := func() {}
 	if h.acquireUpload != nil {
 		release, err := h.acquireUpload()
 		if err != nil {
 			closed()
-			return nil, h.refused(req, err)
+			return nil, h.refused(req, err, slog.LevelDebug)
 		}
 		releaseUpload = release
 	}
@@ -595,7 +613,7 @@ func (h *handler) openList(ctx context.Context, req *sftp.Request, closed func(e
 	// limit costs nothing there.
 	handleClosed, err := h.conn.fileOpened()
 	if err != nil {
-		return nil, h.refused(req, err)
+		return nil, h.refused(req, err, slog.LevelWarn)
 	}
 	l, err := h.list(ctx, loc)
 	if err != nil {

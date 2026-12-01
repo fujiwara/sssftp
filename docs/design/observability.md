@@ -5,10 +5,18 @@ What a deployment can see of the gateway, and where it comes from.
 | Signal | Source | For |
 |---|---|---|
 | Logs | `Server.Logger` (`slog`) | Diagnosis. With debug level, every SFTP request |
-| Events | `Server.EventHook` | Audit: a record of each login and file operation, once it is done |
+| Events | `Server.EventHook` | Audit: a record of each login, failed or refused login, and file operation, once it is done |
 | Metrics and traces | `Server.Observer` | Monitoring: how much, how long, how often it fails |
 
 Events carry the tenant of the user, when the session names one.
+
+What failed is an event too, since an audit wants the attempts:
+
+- `login_failed` is a wrong password, each time, or a connection that offered public keys and ended without a login, once: a client offers several keys before the right one, and that is not several failures.
+- `login_refused` is a login that authenticated and was closed for the limit on the connections of its user or tenant.
+- A `read` or `write` has an error when the file could not be opened, when a limit refused the open, and when the transfer failed.
+
+A listing and a stat have no event. They are many, a client makes them without the user asking, and they change nothing; the observer is told of them. A connection that is closed before it authenticates has none either: there is no user to record. See [ADR 0035](../ADR/0035-events-of-failures.md).
 
 Besides logins and file operations there is one event that reports a condition: `home_unavailable`, emitted after a login whose home directory is not there ([filesystem.md](filesystem.md#a-home-directory-that-is-not-there)).
 

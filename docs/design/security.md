@@ -77,7 +77,7 @@ SFTP paths are cleaned before they are resolved to a bucket and key, so `..` can
 
 ## What is logged
 
-- A failed authentication attempt is logged with the user name, the method and the remote address. Never with the password or the offered key.
+- A failed login is an event (`login_failed`) with the user name, the method and the remote address, which goes to the log unless the deployment handles events itself. Never with the password or the offered key. Every single attempt, each key a client offers included, is logged at debug level.
 - With S3 access key login the user name is the access key ID. It is an identifier, not a secret, and it is what an audit needs.
 - The secret access key reaches the gateway in plain text inside the SSH channel and is kept in memory for the life of the connection. It is not logged, not put in events, and not given to the observer.
 - At debug level, every SFTP request is logged with its path.

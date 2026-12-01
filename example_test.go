@@ -82,6 +82,9 @@ func (a auditLog) HandleEvent(ctx context.Context, ev *sssftp.Event) {
 		slog.String("tenant", ev.Tenant),
 		slog.String("remote_addr", ev.RemoteAddr.String()),
 	}
+	if ev.Method != "" {
+		attrs = append(attrs, slog.String("method", ev.Method)) // of a login
+	}
 	if ev.Path != "" {
 		attrs = append(attrs, slog.String("path", ev.Path))
 	}

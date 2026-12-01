@@ -170,8 +170,15 @@ Give it as long as your largest transfers take, and tell the orchestrator to wai
 
 ## Logs, audit and metrics
 
-- **`Logger`** gets diagnostics: refused connections, limits that were reached, failures of the storage service.
-- **`EventHook`** gets one event per login, logout and file operation, with the user, the tenant, the client address, the path, the target of a rename, the bytes, and the error of an operation that failed. It is the record of what users did to files, and it is not complete as an audit of everything that was tried. There is an event for a login that succeeded, and for a read, write, remove, mkdir, rmdir and rename of a file that was opened or attempted; there is none for a failed login, for a connection that a limit refused, for a listing or a stat, or for a file that could not be opened. The event of a read has the bytes that were sent but not an error. Failed logins and refusals are in `Logger`, and every operation with its outcome, the failed ones included, is told to the `Observer`: an audit that needs failed attempts has to take them from there. Setting it replaces the default, which writes the events to `Logger`, so record all of these: `auditLog` in [example_test.go](../example_test.go) does. It is called on the path of the request, so hand events to something that does not block.
+- **`Logger`** gets diagnostics: connections refused before they log in, failures of the storage service, and at debug level every request. What users did, and what they were refused, is in the events.
+- **`EventHook`** gets the events an audit needs, each with the time, the user, the tenant and the client address:
+  - `login`, `logout`, with how the user authenticated
+  - `login_failed`: a wrong password, each time, or a connection that offered public keys and ended without a login, once
+  - `login_refused`: a login that authenticated and was closed because the user or the tenant had as many connections as it may
+  - `read`, `write`, `remove`, `mkdir`, `rmdir`, `rename`, with the path, the target of a rename, the bytes of a read or write, and the error if it failed. A file that could not be opened has a `read` or `write` event with the error, and so has an open that a limit refused
+  - There is no event for a listing or a stat, which are many and change nothing, and none for a connection that is closed before it authenticates. Every operation, those included, is told to the `Observer`.
+
+  Setting the hook replaces the default, which writes the events to `Logger`, so record all of this: `auditLog` in [example_test.go](../example_test.go) does. It is called on the path of the request, so hand events to something that does not block.
 - **`Observer`** is told of connections, logins and operations as they happen. The `otelsftp` package turns that into OpenTelemetry metrics and traces, the calls to S3 included:
 
 ```go
