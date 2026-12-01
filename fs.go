@@ -35,6 +35,9 @@ type handler struct {
 	act *activity
 	// home is the directory relative paths start at.
 	home string
+	// conn, if set, is told which files and directories are open, for
+	// Shutdown.
+	conn *connState
 
 	// uploads are the files being written on this connection. Their
 	// objects do not exist in S3 until they are closed, but clients stat a
@@ -170,8 +173,13 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	if err != nil {
 		return nil, sftpError(err)
 	}
+	closed, err := h.conn.fileOpened()
+	if err != nil {
+		return nil, err
+	}
 	r := newReader(h.ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64) {
 		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n})
+		closed()
 	})
 	r.act = h.act
 	return r, nil
@@ -199,9 +207,15 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 		return nil, failure(loc.String() + " is a directory")
 	}
 	var u *uploader
+	closed, err := h.conn.fileOpened()
+	if err != nil {
+		return nil, err
+	}
 	u = newUploader(h.ctx, h.client, loc.Bucket, loc.Key, h.uploadCfg, func(n int64, err error) {
 		h.removeUpload(loc, u)
 		h.emit(&Event{Type: EventWrite, Path: loc.String(), Bytes: n, Err: err})
+		// Last: this may close the connection of a server shutting down.
+		closed()
 	})
 	u.act = h.act
 	h.addUpload(loc, u)
@@ -405,7 +419,7 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 			if err != nil {
 				return nil, err
 			}
-			return trackedLister{buckets, h.act}, nil
+			return h.openLister(buckets)
 		}
 		l := &objectLister{ctx: h.ctx, client: h.client, loc: loc}
 		// Load the first page now, to report a missing directory on open.
@@ -415,7 +429,7 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 		if len(l.entries) == 0 && l.done && !loc.isBucket() && !l.sawMarker {
 			return nil, sftp.ErrSSHFxNoSuchFile
 		}
-		return trackedLister{l, h.act}, nil
+		return h.openLister(l)
 	case "Stat":
 		info, err := h.stat(req.Context(), loc)
 		if err != nil {
@@ -444,11 +458,22 @@ func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
 	}
 }
 
+// openLister returns l as an open directory handle.
+func (h *handler) openLister(l sftp.ListerAt) (sftp.ListerAt, error) {
+	closed, err := h.conn.fileOpened()
+	if err != nil {
+		return nil, err
+	}
+	return trackedLister{l, h.act, closed}, nil
+}
+
 // trackedLister tells act when a page of a listing is being served, and
 // when the listing is closed.
 type trackedLister struct {
 	sftp.ListerAt
 	act *activity
+	// closed is called when the client closes the directory handle.
+	closed func()
 }
 
 func (l trackedLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
@@ -459,6 +484,7 @@ func (l trackedLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
 // Close is called when the client closes the directory handle.
 func (l trackedLister) Close() error {
 	l.act.begin()()
+	l.closed()
 	return nil
 }
 

@@ -65,7 +65,8 @@ type Server struct {
 	// is used.
 	ReorderBufferSize int
 
-	limits connLimits
+	limits   connLimits
+	shutdown shutdownState
 }
 
 // errAuthLimited refuses an authentication attempt because of the
@@ -156,15 +157,25 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 	return cfg, nil
 }
 
-// Serve accepts connections on l until ctx is canceled or l fails.
-// When ctx is canceled, Serve closes l and all connections, waits for them
-// to finish, and returns nil.
+// Serve accepts connections on l until ctx is canceled, Shutdown is
+// called, or l fails.
+//
+// When ctx is canceled, Serve closes l and all connections at once, which
+// aborts uploads in progress, waits for the connections to end, and returns
+// nil. To let transfers finish, call Shutdown instead: Serve then returns
+// ErrServerClosed once every connection has ended.
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	// Each connection gets a configuration of its own; this one is made
 	// to report a misconfigured Server before listening.
 	if _, err := s.sshConfig(ctx); err != nil {
 		return err
 	}
+	removeListener, ok := s.shutdown.addListener(l)
+	if !ok {
+		l.Close()
+		return ErrServerClosed
+	}
+	defer removeListener()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { l.Close() })
@@ -175,6 +186,11 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
+			if s.shutdown.isClosed() {
+				// Shutdown closed l. The connections end on their own
+				// time, which wg waits for.
+				return ErrServerClosed
+			}
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -197,6 +213,13 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		return
 	}
 	defer s.limits.release()
+	state := &connState{cancel: cancel}
+	if !s.shutdown.addConn(state) {
+		// accepted as the server began to shut down
+		nc.Close()
+		return
+	}
+	defer s.shutdown.removeConn(state)
 
 	// A connection that does not complete the handshake in time is
 	// closed, so that it does not hold a slot of MaxConnections. The
@@ -279,6 +302,10 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	}
 	defer conn.Close()
 	record(conn.User(), true)
+	if !state.setLoggedIn() {
+		// the server began to shut down during the handshake
+		return
+	}
 	sess, ok := conn.Permissions.ExtraData[sessionKey{}].(*Session)
 	if !ok {
 		logger.ErrorContext(ctx, "no session after authentication")
@@ -314,6 +341,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		emit:      emit,
 		logger:    logger.With("user", user),
 		home:      cleanPath(sess.HomeDirectory),
+		conn:      state,
 	}
 	if s.IdleTimeout > 0 {
 		h.act = newActivity()
@@ -372,7 +400,7 @@ func (s *Server) serveSession(ctx context.Context, logger *slog.Logger, ch ssh.C
 			req.Reply(true, nil)
 		}
 		go ssh.DiscardRequests(reqs)
-		srv := sftp.NewRequestServer(ch, h.handlers(), sftp.WithStartDirectory(h.home))
+		srv := sftp.NewRequestServer(notifyingChannel{ch, h.conn}, h.handlers(), sftp.WithStartDirectory(h.home))
 		status := uint32(0)
 		if err := srv.Serve(); err != nil && !errors.Is(err, io.EOF) {
 			logger.DebugContext(ctx, "sftp session ended", "error", err)
@@ -385,6 +413,19 @@ func (s *Server) serveSession(ctx context.Context, logger *slog.Logger, ch ssh.C
 		srv.Close()
 		return
 	}
+}
+
+// notifyingChannel tells the connection's state of each write to the
+// client. See connState.wrote.
+type notifyingChannel struct {
+	ssh.Channel
+	state *connState
+}
+
+func (c notifyingChannel) Write(p []byte) (int, error) {
+	n, err := c.Channel.Write(p)
+	c.state.wrote()
+	return n, err
 }
 
 func isSFTPSubsystem(payload []byte) bool {

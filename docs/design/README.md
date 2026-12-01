@@ -32,4 +32,3 @@ Designed for but not implemented yet:
 - PROXY protocol
 - Audit event delivery beyond logging
 - Metrics and traces
-- Graceful shutdown

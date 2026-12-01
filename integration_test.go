@@ -70,6 +70,9 @@ type testEnv struct {
 	bucket    string
 	s3        *s3.Client
 	events    *eventRecorder
+	srv       *sssftp.Server
+	// served receives what Serve returned.
+	served chan error
 }
 
 func newSigner(t *testing.T) ssh.Signer {
@@ -155,11 +158,17 @@ func setup(t *testing.T, configure ...func(*sssftp.Server)) *testEnv {
 	}
 	env.addr = l.Addr().String()
 	serveCtx, stop := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(serveCtx, l) }()
+	env.srv = srv
+	env.served = make(chan error, 1)
+	go func() {
+		err := srv.Serve(serveCtx, l)
+		env.served <- err
+		close(env.served)
+	}()
 	t.Cleanup(func() {
 		stop()
-		if err := <-done; err != nil {
+		// nothing is left to receive if the test took Serve's result
+		if err := <-env.served; err != nil && !errors.Is(err, sssftp.ErrServerClosed) {
 			t.Errorf("Serve: %v", err)
 		}
 	})
@@ -623,6 +632,319 @@ func TestConnectionLimits(t *testing.T) {
 		other.Close()
 		if _, err := first.ReadDir("/"); err != nil {
 			t.Errorf("the first connection of the user: %v", err)
+		}
+	})
+}
+
+// waitClosed waits until the connection of c has ended.
+func waitClosed(t *testing.T, what string, c *sftp.Client) {
+	t.Helper()
+	closed := make(chan struct{})
+	go func() {
+		c.Wait()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s was not closed", what)
+	}
+}
+
+// funcListener is a net.Listener that cannot be compared, as a wrapper
+// with a function field is.
+type funcListener struct {
+	net.Listener
+	onAccept func()
+}
+
+// Serve and Shutdown work with a listener that is not comparable.
+func TestShutdownWithListenerThatIsNotComparable(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &sssftp.Server{
+		HostKeys:              []ssh.Signer{newSigner(t)},
+		PasswordAuthenticator: &sssftp.AccessKeyAuthenticator{},
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(context.Background(), funcListener{inner, func() {}}) }()
+	// Give Serve the time to register the listener.
+	eventually(t, "connection to the server", func() error {
+		conn, err := net.Dial("tcp", inner.Addr().String())
+		if err == nil {
+			conn.Close()
+		}
+		return err
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
+	select {
+	case err := <-served:
+		if !errors.Is(err, sssftp.ErrServerClosed) {
+			t.Errorf("Serve returned %v, want ErrServerClosed", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return after Shutdown")
+	}
+}
+
+func TestShutdown(t *testing.T) {
+	t.Run("without transfers", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		if _, err := c.ReadDir("/"); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := env.srv.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		waitClosed(t, "a connection without transfers", c)
+		if err := <-env.served; !errors.Is(err, sssftp.ErrServerClosed) {
+			t.Errorf("Serve returned %v, want ErrServerClosed", err)
+		}
+		if conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey)); err == nil {
+			conn.Close()
+			t.Error("a connection was served after Shutdown")
+		}
+	})
+
+	t.Run("waits for an upload", func(t *testing.T) {
+		env := setup(t)
+		idle := env.client(t)
+		c := env.client(t)
+		data := randomData(t, sssftp.DefaultPartSize+1000)
+		f, err := c.Create(env.path("during-shutdown.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write(data[:len(data)/2]); err != nil {
+			t.Fatal(err)
+		}
+
+		shutdown := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			shutdown <- env.srv.Shutdown(ctx)
+		}()
+		// The connection without a transfer is closed at once.
+		waitClosed(t, "a connection without transfers", idle)
+		select {
+		case err := <-shutdown:
+			t.Fatalf("Shutdown returned %v while an upload was in progress", err)
+		case <-time.After(300 * time.Millisecond):
+		}
+
+		// Nothing new is started on the connection.
+		if other, err := c.Create(env.path("started-during-shutdown.bin")); err == nil {
+			other.Close()
+			t.Error("a file was opened during shutdown")
+		}
+		if _, err := c.ReadDir("/" + env.bucket); err == nil {
+			t.Error("a directory was opened during shutdown")
+		}
+
+		// The upload goes on and completes.
+		if _, err := f.Write(data[len(data)/2:]); err != nil {
+			t.Fatalf("write during shutdown: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("close during shutdown: %v", err)
+		}
+		select {
+		case err := <-shutdown:
+			if err != nil {
+				t.Errorf("Shutdown: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Shutdown did not return after the upload completed")
+		}
+		waitClosed(t, "the connection of the upload", c)
+
+		got, err := env.s3.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &env.bucket, Key: new("during-shutdown.bin")})
+		if err != nil {
+			t.Fatalf("the upload was not stored: %v", err)
+		}
+		defer got.Body.Close()
+		stored, err := io.ReadAll(got.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(stored, data) {
+			t.Error("the stored object differs from the data written")
+		}
+	})
+
+	t.Run("the reply to a close just before is delivered", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		// Close a file and shut down at the same moment: the close must
+		// be answered, not cut off.
+		f, err := c.Create(env.path("just-before.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		closed := make(chan error, 1)
+		go func() { closed <- f.Close() }()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := env.srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		if err := <-closed; err != nil {
+			t.Errorf("close at the moment of shutdown: %v", err)
+		}
+		if !env.objectExists(t, "just-before.bin") {
+			t.Error("the file closed at the moment of shutdown was not stored")
+		}
+	})
+
+	t.Run("requests without a handle do not hold it up", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					if _, err := c.Stat("/"); err != nil {
+						return
+					}
+				}
+			}
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		if err := env.srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("Shutdown took %v with a client that only sends stat requests", elapsed)
+		}
+	})
+
+	t.Run("ends a handshake that is waiting for an authenticator", func(t *testing.T) {
+		auth := stalledAuthenticator{done: make(chan error, 1)}
+		env := setup(t, func(srv *sssftp.Server) { srv.PasswordAuthenticator = auth })
+		dialed := make(chan error, 1)
+		go func() {
+			conn, err := env.dialSSH("someone", ssh.Password("secret"))
+			if err == nil {
+				conn.Close()
+			}
+			dialed <- err
+		}()
+		// Wait until the login is in the authenticator's hands.
+		time.Sleep(300 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		if err := env.srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		select {
+		case err := <-env.served:
+			if !errors.Is(err, sssftp.ErrServerClosed) {
+				t.Errorf("Serve returned %v, want ErrServerClosed", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Serve did not return while an authenticator was stalled")
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("the shutdown took %v", elapsed)
+		}
+		if err := <-dialed; err == nil {
+			t.Error("the login succeeded")
+		}
+	})
+
+	t.Run("waits for a download and a listing", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		data := randomData(t, 100_000)
+		putFile(t, c, env.path("download.bin"), data)
+		f, err := c.Open(env.path("download.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 1000)
+		if _, err := f.ReadAt(buf, 0); err != nil {
+			t.Fatal(err)
+		}
+
+		shutdown := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			shutdown <- env.srv.Shutdown(ctx)
+		}()
+		time.Sleep(300 * time.Millisecond)
+		if _, err := f.ReadAt(buf, 50_000); err != nil {
+			t.Fatalf("read during shutdown: %v", err)
+		}
+		if !bytes.Equal(buf, data[50_000:51_000]) {
+			t.Error("data read during shutdown differs")
+		}
+		f.Close()
+		select {
+		case err := <-shutdown:
+			if err != nil {
+				t.Errorf("Shutdown: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Shutdown did not return after the file was closed")
+		}
+	})
+
+	t.Run("deadline", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		p := env.path("abandoned.bin")
+		f, err := c.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte("never closed")); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		if err := env.srv.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Shutdown returned %v, want a deadline error", err)
+		}
+		waitClosed(t, "the connection of the abandoned upload", c)
+		// The upload was aborted with the connection.
+		eventually(t, "write event of the abandoned upload", func() error {
+			if len(env.events.find(sssftp.EventWrite, p)) == 0 {
+				return errors.New("no write event yet")
+			}
+			return nil
+		})
+		if env.objectExists(t, "abandoned.bin") {
+			t.Error("an object was stored by an abandoned upload")
+		}
+		// Serve returns soon after the deadline.
+		select {
+		case err := <-env.served:
+			if !errors.Is(err, sssftp.ErrServerClosed) {
+				t.Errorf("Serve returned %v, want ErrServerClosed", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("Serve did not return after the deadline of Shutdown")
 		}
 	})
 }
