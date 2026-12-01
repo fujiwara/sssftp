@@ -46,6 +46,7 @@ The library implements the strict key exchange extension against the Terrapin at
 | Sessions per connection | `MaxSessions` | 10 | 10 |
 | Open files and directories per connection | `MaxOpenFiles` | 32 | 32 |
 | Uploads in progress on the server | `MaxUploads` | unlimited | unlimited |
+| Connections, uploads and open files of a tenant | `Session.TenantLimits` | none | what the user file says |
 | Idle time | `IdleTimeout` | none | 10 minutes |
 | A call to S3 without object data | `S3Timeout` | 30 seconds | 30 seconds |
 | A call to S3 on which nothing moves | `S3StallTimeout` | 5 minutes | 5 minutes |
@@ -63,6 +64,10 @@ Sessions are limited for the same reason, and because each has workers of its ow
 `MaxOpenFiles` bounds a connection, and `MaxConnections` the number of connections. Their product is far more than an instance has. What an operator can plan with is `MaxUploads`, the uploads in progress at once on the whole server: memory is then about that many times 65 MiB, plus about 20 MiB for each download and 0.2 MiB for each connection ([load-test.md](../load-test.md)). An upload past the limit is refused when its file is opened, and the client can try again.
 
 A deployment exposed to users it does not trust needs `MaxConnections`, `MaxUploads`, and a memory limit on the process.
+
+### What one tenant can take
+
+The limits of the server protect the instance, not its tenants from each other: one tenant can use all the uploads the server allows. What keeps a share for the others are the limits of a tenant, which the authenticator returns with each session ([authentication.md](authentication.md#tenants-and-their-limits)). With the uploads of every tenant limited to a fraction of `MaxUploads`, no tenant can take the instance from the rest.
 
 ## Isolation between users
 
@@ -83,6 +88,7 @@ SFTP paths are cleaned before they are resolved to a bucket and key, so `..` can
 
 - Keep the host key secret and the same on every instance, and publish its fingerprint. With password login, a user who accepts an unknown host key gives a man in the middle a reusable secret.
 - Set `MaxConnections` and `MaxUploads`, and a memory limit on the process.
+- Return a tenant and its limits from the authenticator, so that one tenant cannot use the whole instance.
 - Behind a load balancer, pass the client address with the PROXY protocol, and trust it from the balancers only ([architecture.md](architecture.md#behind-a-load-balancer)). Otherwise the authentication limit counts the balancer.
 - Use an `AuthLimiter` on a shared store if a per-instance limit is not enough.
 - Expire incomplete multipart uploads on the storage service ([upload.md](upload.md)).

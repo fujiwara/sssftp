@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1331,6 +1332,237 @@ func TestMaxUploads(t *testing.T) {
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The limits of a tenant hold over all its users and their connections.
+func TestTenantLimits(t *testing.T) {
+	endpoint, region := os.Getenv(envEndpoint), os.Getenv(envRegion)
+	// setupTenants starts a server with users of two tenants. The users
+	// of tenant "a" carry the given limits, "raised" the same tenant with
+	// room for more connections, and "b1" another tenant with the limits
+	// of "a".
+	setupTenants := func(t *testing.T, limits sssftp.StaticTenantLimits) *testEnv {
+		var env *testEnv
+		env = setup(t, func(srv *sssftp.Server) {
+			srv.PublicKeyAuthenticator = lazyUsers(func() sssftp.PublicKeyAuthenticator {
+				user := func(name, tenant string, limits sssftp.StaticTenantLimits) sssftp.StaticUser {
+					return sssftp.StaticUser{
+						Name:           name,
+						AuthorizedKeys: []string{string(ssh.MarshalAuthorizedKey(env.userKey.PublicKey()))},
+						S3: sssftp.StaticS3{
+							Endpoint: endpoint, Region: region, UsePathStyle: true,
+							AccessKeyID: env.accessKey, SecretAccessKey: env.secretKey,
+						},
+						Tenant:       tenant,
+						TenantLimits: limits,
+					}
+				}
+				raised := limits
+				raised.MaxConnections += 2
+				auth, err := sssftp.NewStaticAuthenticator([]sssftp.StaticUser{
+					user("a1", "a", limits),
+					user("a2", "a", limits),
+					user("raised", "a", raised),
+					user("b1", "b", limits),
+					user("none", "", limits),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return auth
+			})
+		})
+		return env
+	}
+	// connect logs in as user and returns an SFTP client, or the error
+	// of a connection that was refused, which shows when it is used.
+	connect := func(t *testing.T, env *testEnv, user string) (*sftp.Client, error) {
+		t.Helper()
+		conn, err := env.dialSSH(user, ssh.PublicKeys(env.userKey))
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(func() { conn.Close() })
+		c, err := sftp.NewClient(conn)
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(func() { c.Close() })
+		return c, nil
+	}
+	mustConnect := func(t *testing.T, env *testEnv, user string) *sftp.Client {
+		t.Helper()
+		c, err := connect(t, env, user)
+		if err != nil {
+			t.Fatalf("connection of %s: %v", user, err)
+		}
+		return c
+	}
+
+	t.Run("connections", func(t *testing.T) {
+		env := setupTenants(t, sssftp.StaticTenantLimits{MaxConnections: 2})
+		// the first is dialed here, to be closed in the middle of the test
+		first, err := env.dialSSH("a1", ssh.PublicKeys(env.userKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Close()
+		if _, err := sftp.NewClient(first); err != nil {
+			t.Fatal(err)
+		}
+		mustConnect(t, env, "a2")
+		// A third connection of the tenant, by either user, is closed
+		// after it has authenticated.
+		if _, err := connect(t, env, "a1"); err == nil {
+			t.Error("a third connection of the tenant was served")
+		}
+		if _, err := connect(t, env, "a2"); err == nil {
+			t.Error("a third connection of the tenant was served, by its other user")
+		}
+		// Other tenants, and users without a tenant, are not affected.
+		mustConnect(t, env, "b1")
+		for range 3 {
+			mustConnect(t, env, "none")
+		}
+		// A session that comes with a higher limit of the same tenant is
+		// judged by that limit, and counted like the others.
+		mustConnect(t, env, "raised")
+		mustConnect(t, env, "raised")
+		if _, err := connect(t, env, "raised"); err == nil {
+			t.Error("a fifth connection of the tenant was served with a limit of 4")
+		}
+		// A connection that ends makes room, by the limit of who asks:
+		// three are left, which is still too many for a limit of 2.
+		first.Close()
+		eventually(t, "a connection with the higher limit after one ended", func() error {
+			_, err := connect(t, env, "raised")
+			return err
+		})
+		if _, err := connect(t, env, "a1"); err == nil {
+			t.Error("a connection was served with a limit of 2 and four connected")
+		}
+	})
+
+	t.Run("uploads", func(t *testing.T) {
+		env := setupTenants(t, sssftp.StaticTenantLimits{MaxUploads: 2})
+		a1, a2, b1 := mustConnect(t, env, "a1"), mustConnect(t, env, "a2"), mustConnect(t, env, "b1")
+		putFile(t, a1, env.path("readable.bin"), []byte("x"))
+
+		first, err := a1.Create(env.path("tenant-upload-1.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := a2.Create(env.path("tenant-upload-2.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer second.Close()
+		_, err = a1.Create(env.path("tenant-upload-3.bin"))
+		wantStatus(t, "a third upload of the tenant", err, sftp.ErrSSHFxFailure)
+		if err == nil || !strings.Contains(err.Error(), "tenant") {
+			t.Errorf("the refusal does not name the tenant: %v", err)
+		}
+		// Downloads of the tenant and uploads of another are not affected.
+		if got := getFile(t, a2, env.path("readable.bin")); string(got) != "x" {
+			t.Errorf("a download with all uploads of the tenant in use reads %q", got)
+		}
+		other, err := b1.Create(env.path("tenant-upload-b.bin"))
+		if err != nil {
+			t.Fatalf("an upload of another tenant: %v", err)
+		}
+		other.Close()
+		// An upload that ends makes room for another.
+		if err := first.Close(); err != nil {
+			t.Fatal(err)
+		}
+		third, err := a2.Create(env.path("tenant-upload-3.bin"))
+		if err != nil {
+			t.Fatalf("an upload of the tenant after one ended: %v", err)
+		}
+		third.Close()
+	})
+
+	t.Run("open files", func(t *testing.T) {
+		env := setupTenants(t, sssftp.StaticTenantLimits{MaxOpenFiles: 3})
+		a1, a2, b1 := mustConnect(t, env, "a1"), mustConnect(t, env, "a2"), mustConnect(t, env, "b1")
+		putFile(t, a1, env.path("readable.bin"), []byte("x"))
+
+		var open []*sftp.File
+		for i, c := range []*sftp.Client{a1, a2, a1} {
+			f, err := c.Open(env.path("readable.bin"))
+			if err != nil {
+				t.Fatalf("open file %d of the tenant: %v", i+1, err)
+			}
+			open = append(open, f)
+			defer f.Close()
+		}
+		_, err := a2.Open(env.path("readable.bin"))
+		wantStatus(t, "a fourth open file of the tenant", err, sftp.ErrSSHFxFailure)
+		_, err = a2.Create(env.path("tenant-file.bin"))
+		wantStatus(t, "an upload as the fourth open file of the tenant", err, sftp.ErrSSHFxFailure)
+		_, err = a1.ReadDir("/" + env.bucket)
+		wantStatus(t, "a directory as the fourth open handle of the tenant", err, sftp.ErrSSHFxFailure)
+		if f, err := b1.Open(env.path("readable.bin")); err != nil {
+			t.Errorf("an open file of another tenant: %v", err)
+		} else {
+			f.Close()
+		}
+		// A refused upload has left nothing counted: with a file closed,
+		// an upload fits.
+		if err := open[0].Close(); err != nil {
+			t.Fatal(err)
+		}
+		f, err := a2.Create(env.path("tenant-file.bin"))
+		if err != nil {
+			t.Fatalf("an upload of the tenant after a file was closed: %v", err)
+		}
+		f.Close()
+	})
+
+	t.Run("a connection that is cut off gives everything back", func(t *testing.T) {
+		env := setupTenants(t, sssftp.StaticTenantLimits{MaxConnections: 1, MaxUploads: 1, MaxOpenFiles: 2})
+		conn, err := env.dialSSH("a1", ssh.PublicKeys(env.userKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		c, err := sftp.NewClient(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := c.Create(env.path("tenant-cut-off.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte("data")); err != nil {
+			t.Fatal(err)
+		}
+		// Drop the connection with the upload open.
+		conn.Close()
+		eventually(t, "a connection and an upload of the tenant after one was cut off", func() error {
+			again, err := connect(t, env, "a2")
+			if err != nil {
+				return err
+			}
+			g, err := again.Create(env.path("tenant-after.bin"))
+			if err != nil {
+				again.Close()
+				return err
+			}
+			return g.Close()
+		})
+	})
+
+	t.Run("events name the tenant", func(t *testing.T) {
+		env := setupTenants(t, sssftp.StaticTenantLimits{})
+		c := mustConnect(t, env, "a1")
+		p := env.path("tenant-event.bin")
+		putFile(t, c, p, []byte("x"))
+		events := env.events.find(sssftp.EventWrite, p)
+		if len(events) != 1 || events[0].Tenant != "a" || events[0].User != "a1" {
+			t.Errorf("write events: %+v, want one of user a1 in tenant a", events)
+		}
+	})
 }
 
 func TestIdleTimeout(t *testing.T) {

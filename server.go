@@ -578,10 +578,21 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		return
 	}
 	defer s.limits.releaseUser(user)
+	// The limits of the tenant, as this session has them.
+	tenant := newTenantUse(&s.limits.tenants, sess)
+	releaseTenantConn, ok := tenant.acquireConn()
+	if !ok {
+		logger.WarnContext(ctx, "connection refused: too many connections of the tenant",
+			"user", user, "tenant", sess.Tenant, "max_connections", sess.TenantLimits.MaxConnections)
+		return
+	}
+	defer releaseTenantConn()
+	state.setTenant(tenant)
 	hook := s.eventHook()
 	emit := func(ev *Event) {
 		ev.Time = time.Now()
 		ev.User = user
+		ev.Tenant = sess.Tenant
 		ev.RemoteAddr = conn.RemoteAddr()
 		// The connection context may already be canceled when the last
 		// events of a connection are emitted.
@@ -600,14 +611,23 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		logger:    logger.With("user", user),
 		home:      cleanPath(sess.HomeDirectory),
 		conn:      state,
-		acquireUpload: func() (release func(), ok bool) {
+		acquireUpload: func() (release func(), err error) {
 			if !s.limits.acquireUpload(s.MaxUploads) {
-				return nil, false
+				return nil, errTooManyUploads
 			}
-			return s.limits.releaseUpload, true
+			releaseTenant, err := tenant.acquireUpload()
+			if err != nil {
+				s.limits.releaseUpload()
+				return nil, err
+			}
+			return func() {
+				releaseTenant()
+				s.limits.releaseUpload()
+			}, nil
 		},
 		observer: observer,
 		user:     user,
+		tenant:   sess.Tenant,
 	}
 	if !s.DisableHomeDirectoryCheck {
 		// In the background: the login is not held up, and not refused.

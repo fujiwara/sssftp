@@ -20,6 +20,8 @@ type connLimits struct {
 	total   int
 	byUser  map[string]int
 	uploads int
+	// tenants counts what each tenant has in use.
+	tenants tenantCounts
 }
 
 // acquireUpload takes a slot for an upload. It reports false when max

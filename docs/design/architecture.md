@@ -76,6 +76,7 @@ err := srv.Serve(ctx, listener)
 | `MaxConnectionsPerUser` | Connections of one user (`Session.User`) at once. A further login is closed right after it authenticates |
 | `MaxOpenFiles` | Files and directories one connection may have open at once, over all its sessions. 32 by default. An open past it is refused |
 | `MaxUploads` | Uploads in progress at once on the whole server. An open for writing past it is refused |
+| `Session.TenantLimits` | Connections, uploads and open files of a tenant, over all its users. Returned by the authenticator, not a setting of the server. See [authentication.md](authentication.md#tenants-and-their-limits) |
 | `IdleTimeout` | A connection on which no SFTP request has been served for this long is closed |
 | `HandshakeTimeout` | A connection that has not completed the SSH handshake, authentication included, after this long is closed. Two minutes by default |
 

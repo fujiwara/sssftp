@@ -25,6 +25,9 @@ type connState struct {
 	// maxFiles is the number of handles the connection may have open at
 	// once. Zero or less means no limit.
 	maxFiles int
+	// tenant counts the handles against the limit of the tenant. It is
+	// set once the connection has logged in.
+	tenant *tenantUse
 
 	mu       sync.Mutex
 	files    int  // open file and directory handles
@@ -56,7 +59,7 @@ var errShuttingDown = fmt.Errorf("the server is shutting down: %w", sftp.ErrSSHF
 
 // errTooManyOpenFiles refuses to open a file or directory on a connection
 // that has as many open as it may.
-var errTooManyOpenFiles = fmt.Errorf("too many open files on this connection: %w", sftp.ErrSSHFxFailure)
+var errTooManyOpenFiles = fmt.Errorf("too many open files on this connection: %w", errors.Join(sftp.ErrSSHFxFailure, ErrLimitExceeded))
 
 // fileOpened counts a file or directory handle the client is opening. The
 // function it returns counts the close of the handle, once however often
@@ -76,8 +79,13 @@ func (c *connState) fileOpened() (closed func(), err error) {
 	if c.maxFiles > 0 && c.files >= c.maxFiles {
 		return nil, errTooManyOpenFiles
 	}
+	releaseTenant, err := c.tenant.acquireFile()
+	if err != nil {
+		return nil, err
+	}
 	c.files++
 	return sync.OnceFunc(func() {
+		releaseTenant()
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.files--
@@ -121,6 +129,14 @@ func (c *connState) wrote() {
 	if c.linger != nil && time.Now().Before(c.lingerEnd) {
 		c.closeSoon()
 	}
+}
+
+// setTenant sets what the handles of the connection are counted against,
+// once the session is known.
+func (c *connState) setTenant(tenant *tenantUse) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tenant = tenant
 }
 
 // setLoggedIn marks the handshake as complete. It reports false if the

@@ -21,6 +21,17 @@ type StaticUser struct {
 	AuthorizedKeys []string `json:"authorized_keys"`
 	HomeDirectory  string   `json:"home_directory"`
 	S3             StaticS3 `json:"s3"`
+	// Tenant and TenantLimits are the tenant of the user and its limits.
+	// Users of one tenant are expected to carry the same limits.
+	Tenant       string             `json:"tenant,omitempty"`
+	TenantLimits StaticTenantLimits `json:"tenant_limits,omitzero"`
+}
+
+// StaticTenantLimits are the limits of the tenant of a StaticUser.
+type StaticTenantLimits struct {
+	MaxConnections int `json:"max_connections,omitempty"`
+	MaxUploads     int `json:"max_uploads,omitempty"`
+	MaxOpenFiles   int `json:"max_open_files,omitempty"`
 }
 
 // StaticS3 is the S3 access configuration of a StaticUser.
@@ -80,6 +91,8 @@ func NewStaticAuthenticator(users []StaticUser) (*StaticAuthenticator, error) {
 				Region:        u.S3.Region,
 				UsePathStyle:  u.S3.UsePathStyle,
 				Credentials:   credentials.NewStaticCredentialsProvider(u.S3.AccessKeyID, u.S3.SecretAccessKey, ""),
+				Tenant:        u.Tenant,
+				TenantLimits:  TenantLimits(u.TenantLimits),
 			},
 		}
 	}

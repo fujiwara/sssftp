@@ -130,6 +130,8 @@ func main() {
 }
 ```
 
+A `Session` can name the tenant of its user and the tenant's limits on connections, uploads and open files, which the server enforces over all users of the tenant.
+
 `Server.EventHook` receives login and file operation events, for audit logs. `Server.Observer` is told of connections, logins and operations as they happen; the `otelsftp` package turns that into OpenTelemetry metrics and traces. See [docs/design/observability.md](docs/design/observability.md).
 
 ## Design

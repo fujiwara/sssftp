@@ -137,6 +137,7 @@ func TestOutcome(t *testing.T) {
 		{fmt.Errorf("append is not supported: %w", sftp.ErrSSHFxOpUnsupported), otelsftp.OutcomeUnsupported},
 		{errors.Join(sftp.ErrSSHFxConnectionLost, errors.New("eof")), otelsftp.OutcomeConnectionLost},
 		{sftp.ErrSSHFxFailure, otelsftp.OutcomeError},
+		{fmt.Errorf("too many: %w", errors.Join(sftp.ErrSSHFxFailure, sssftp.ErrLimitExceeded)), otelsftp.OutcomeLimitExceeded},
 		{errors.New("anything else"), otelsftp.OutcomeError},
 	} {
 		if got := otelsftp.Outcome(tc.err); got != tc.want {
