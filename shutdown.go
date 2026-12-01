@@ -3,9 +3,12 @@ package sssftp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"time"
+
+	"github.com/pkg/sftp"
 )
 
 // ErrServerClosed is returned by Serve after Shutdown.
@@ -15,14 +18,19 @@ var ErrServerClosed = errors.New("sssftp: server closed")
 // A nil *connState tracks nothing.
 type connState struct {
 	nc net.Conn
+	// cancel ends the context of the connection, which also ends the S3
+	// calls made for it, and closes nc.
+	cancel context.CancelFunc
 
 	mu       sync.Mutex
 	files    int  // open file and directory handles
 	loggedIn bool // the SSH handshake has completed
-	draining bool // close the connection once it has no open handle
+	draining bool // no new handles; close once the open ones are closed
 	// linger closes a draining connection a moment after its last handle
-	// was closed and nothing has been written to it since.
-	linger *time.Timer
+	// was closed and nothing has been written to it since. lingerGen
+	// tells its callback whether a later one has replaced it.
+	linger    *time.Timer
+	lingerGen int
 }
 
 // lingerDelay is how long a draining connection stays open after its last
@@ -31,15 +39,25 @@ type connState struct {
 // still receive it: it tells whether the upload was stored.
 const lingerDelay = 100 * time.Millisecond
 
-// fileOpened counts a file or directory handle the client has opened. The
-// function it returns counts its close, once however often it is called.
-func (c *connState) fileOpened() (closed func()) {
+// errShuttingDown refuses to open a file or directory on a connection that
+// is being closed for a shutdown.
+var errShuttingDown = fmt.Errorf("the server is shutting down: %w", sftp.ErrSSHFxFailure)
+
+// fileOpened counts a file or directory handle the client is opening. The
+// function it returns counts the close of the handle, once however often
+// it is called. On a draining connection it returns errShuttingDown and
+// the handle must not be opened: the transfers in progress are let to
+// finish, and nothing new is started.
+func (c *connState) fileOpened() (closed func(), err error) {
 	if c == nil {
-		return func() {}
+		return func() {}, nil
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.draining {
+		return nil, errShuttingDown
+	}
 	c.files++
-	c.mu.Unlock()
 	return sync.OnceFunc(func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -47,20 +65,24 @@ func (c *connState) fileOpened() (closed func()) {
 		if c.draining && c.files == 0 {
 			c.closeSoon()
 		}
-	})
+	}), nil
 }
 
-// closeSoon closes the connection after lingerDelay, unless a file is
-// opened in the meantime. The caller holds c.mu.
+// closeSoon closes the connection after lingerDelay, replacing an earlier
+// such close. The caller holds c.mu.
 func (c *connState) closeSoon() {
 	if c.linger != nil {
-		c.linger.Reset(lingerDelay)
-		return
+		c.linger.Stop()
 	}
+	// A timer that has fired cannot be stopped, and its callback may be
+	// waiting for c.mu right now. The generation tells it that it has
+	// been replaced.
+	c.lingerGen++
+	gen := c.lingerGen
 	c.linger = time.AfterFunc(lingerDelay, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.files == 0 {
+		if c.lingerGen == gen {
 			c.nc.Close()
 		}
 	})
@@ -75,8 +97,8 @@ func (c *connState) wrote() {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.linger != nil && c.files == 0 {
-		c.linger.Reset(lingerDelay)
+	if c.linger != nil {
+		c.closeSoon()
 	}
 }
 
@@ -168,7 +190,9 @@ func (s *shutdownState) connCount() int {
 //
 // It stops accepting connections, closes the connections that have no file
 // or directory open, and closes each of the others as soon as the client
-// has closed what it had open and has been sent the reply. It returns nil once every connection is
+// has closed what it had open and has been sent the reply. Such a
+// connection may finish its transfers but not open another file or
+// directory. Shutdown returns nil once every connection is
 // closed. If ctx is done before that, it closes the remaining connections,
 // which aborts their uploads, and returns the error of ctx.
 //
@@ -200,9 +224,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	for st.connCount() > 0 {
 		select {
 		case <-ctx.Done():
+			// Canceling the connection's context also ends what it is
+			// waiting for in S3, such as the completion of an upload,
+			// so that Serve returns soon after.
 			st.mu.Lock()
 			for c := range st.conns {
-				c.nc.Close()
+				c.cancel()
 			}
 			st.mu.Unlock()
 			return ctx.Err()

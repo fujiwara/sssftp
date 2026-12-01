@@ -87,8 +87,8 @@ Memory use of the gateway is bounded by `MaxConnections` times the memory of the
 
 1. It stops accepting connections.
 2. It closes every connection that has no file or directory open, and every connection that has not logged in yet.
-3. It closes each other connection once the client has closed what it had open and has been sent the reply.
-4. When `ctx` is done, it closes the connections that are left, which aborts their uploads, and returns the error of `ctx`.
+3. It closes each other connection once the client has closed what it had open and has been sent the reply. Until then the client can go on with those files, but opening another file or directory is refused.
+4. When `ctx` is done, it closes the connections that are left and cancels what they are waiting for in S3, which aborts their uploads, and returns the error of `ctx`.
 
 `Serve` returns `ErrServerClosed` once every connection has ended.
 

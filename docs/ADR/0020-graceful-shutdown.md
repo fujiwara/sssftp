@@ -13,7 +13,7 @@ SFTP connections have no natural end: a client can stay connected for hours. Wai
 
 Add `Server.Shutdown(ctx)`. It stops accepting connections, closes at once every connection that has no file or directory open, and closes each of the others once its open handles are closed. When `ctx` is done it closes what is left.
 
-The unit of waiting is the open handle: an upload, a download, or a directory listing in progress.
+The unit of waiting is the open handle: an upload, a download, or a directory listing in progress. A connection that is waited for cannot open another handle.
 
 The connection is closed a moment after the last handle was closed and after the last write that follows, so that the reply to the close reaches the client.
 

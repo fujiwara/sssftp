@@ -212,7 +212,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		return
 	}
 	defer s.limits.release()
-	state := &connState{nc: nc}
+	state := &connState{nc: nc, cancel: cancel}
 	if !s.shutdown.addConn(state) {
 		// accepted as the server began to shut down
 		nc.Close()

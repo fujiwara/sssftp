@@ -173,7 +173,10 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	if err != nil {
 		return nil, sftpError(err)
 	}
-	closed := h.conn.fileOpened()
+	closed, err := h.conn.fileOpened()
+	if err != nil {
+		return nil, err
+	}
 	r := newReader(h.ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64) {
 		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n})
 		closed()
@@ -204,7 +207,10 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 		return nil, failure(loc.String() + " is a directory")
 	}
 	var u *uploader
-	closed := h.conn.fileOpened()
+	closed, err := h.conn.fileOpened()
+	if err != nil {
+		return nil, err
+	}
 	u = newUploader(h.ctx, h.client, loc.Bucket, loc.Key, h.uploadCfg, func(n int64, err error) {
 		h.removeUpload(loc, u)
 		h.emit(&Event{Type: EventWrite, Path: loc.String(), Bytes: n, Err: err})
@@ -413,7 +419,7 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 			if err != nil {
 				return nil, err
 			}
-			return trackedLister{buckets, h.act, h.conn.fileOpened()}, nil
+			return h.openLister(buckets)
 		}
 		l := &objectLister{ctx: h.ctx, client: h.client, loc: loc}
 		// Load the first page now, to report a missing directory on open.
@@ -423,7 +429,7 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 		if len(l.entries) == 0 && l.done && !loc.isBucket() && !l.sawMarker {
 			return nil, sftp.ErrSSHFxNoSuchFile
 		}
-		return trackedLister{l, h.act, h.conn.fileOpened()}, nil
+		return h.openLister(l)
 	case "Stat":
 		info, err := h.stat(req.Context(), loc)
 		if err != nil {
@@ -450,6 +456,15 @@ func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
 			return entries, nil
 		}
 	}
+}
+
+// openLister returns l as an open directory handle.
+func (h *handler) openLister(l sftp.ListerAt) (sftp.ListerAt, error) {
+	closed, err := h.conn.fileOpened()
+	if err != nil {
+		return nil, err
+	}
+	return trackedLister{l, h.act, closed}, nil
 }
 
 // trackedLister tells act when a page of a listing is being served, and

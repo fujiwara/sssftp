@@ -700,6 +700,15 @@ func TestShutdown(t *testing.T) {
 		case <-time.After(300 * time.Millisecond):
 		}
 
+		// Nothing new is started on the connection.
+		if other, err := c.Create(env.path("started-during-shutdown.bin")); err == nil {
+			other.Close()
+			t.Error("a file was opened during shutdown")
+		}
+		if _, err := c.ReadDir("/" + env.bucket); err == nil {
+			t.Error("a directory was opened during shutdown")
+		}
+
 		// The upload goes on and completes.
 		if _, err := f.Write(data[len(data)/2:]); err != nil {
 			t.Fatalf("write during shutdown: %v", err)
@@ -795,6 +804,15 @@ func TestShutdown(t *testing.T) {
 		})
 		if env.objectExists(t, "abandoned.bin") {
 			t.Error("an object was stored by an abandoned upload")
+		}
+		// Serve returns soon after the deadline.
+		select {
+		case err := <-env.served:
+			if !errors.Is(err, sssftp.ErrServerClosed) {
+				t.Errorf("Serve returned %v, want ErrServerClosed", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("Serve did not return after the deadline of Shutdown")
 		}
 	})
 }
