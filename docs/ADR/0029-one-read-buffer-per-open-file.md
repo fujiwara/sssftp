@@ -20,6 +20,7 @@ Keep the buffer across a seek, which starts a new stream.
 ## Consequences
 
 - A download costs about half the resident memory it did, and downloads are about half again as fast, on the machine of the load test.
-- Every open file of more than 9 MiB holds 9 MiB for as long as it is open, also while nothing is read from it. Before, an idle open file held what it had last read, which was no less. A client that opens many files and reads none holds nothing: the buffer is made at the first read.
+- A file that is read a little and then left open holds more than before: the whole buffer, 9 MiB for a file that large, from its first read until it is closed, where it held 4 MiB. A client that reads the start of many large files and keeps them open therefore costs more than twice what it did. That trade is made for the continuous downloads, which are the common case, and it makes a limit on the files a connection may have open matter more.
+- A client that opens many files and reads none holds nothing: the buffer is made at the first read.
 - Moving the window costs a copy of up to 4 MiB for every 4 MiB read, which is what making a new buffer cost too.
 - The same was tried for the part buffers of uploads and brought nothing measurable, so uploads still make a buffer per part.
