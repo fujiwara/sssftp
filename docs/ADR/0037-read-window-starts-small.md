@@ -20,7 +20,7 @@ A single OpenSSH download is 0.4 MiB out of order, which made 1 MiB look ample. 
 ## Decision
 
 - A file starts with a window of 2 MiB: the 64 requests of 32 KiB that OpenSSH and rclone keep outstanding.
-- A request that is behind the window, and that the full window of 4 MiB would have held, makes the window 4 MiB for the rest of the file. The stream is started again where the full window would begin, so that the requests sent along with that one are served as well.
+- A request that is behind the window, and that the buffer of the full window of 4 MiB would have held, makes the window 4 MiB for the rest of the file. The stream is started again where that buffer would begin and read up to where it was, so that the buffer is what it would have been, and the requests sent along with that one are served as well.
 - A seek, which is a request further back than that or before where the stream began, starts a new stream as before and leaves the window as it is.
 
 ## Consequences

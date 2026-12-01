@@ -373,3 +373,65 @@ func TestReaderCountsStreams(t *testing.T) {
 		t.Errorf("the download is reported with %d streams, want 3", streams)
 	}
 }
+
+// A request that only the slack of the full buffer would have held makes
+// the window grow too, instead of being taken for a seek every time.
+func TestReaderGrowsForARequestInTheSlack(t *testing.T) {
+	const chunk, batch = 32 * 1024, 130
+	const size = 5 * batch * chunk
+	r, api := newTestReader(t, size)
+	defer r.Close()
+	got := make([]byte, size)
+	// In every batch the first request, the last, and then the rest: the
+	// second one is as far behind the last as the full buffer is large.
+	for base := 0; base < size; base += batch * chunk {
+		order := []int{0, batch - 1}
+		for i := 1; i < batch-1; i++ {
+			order = append(order, i)
+		}
+		for _, i := range order {
+			off := base + i*chunk
+			if _, err := r.ReadAt(got[off:off+chunk], int64(off)); err != nil {
+				t.Fatalf("ReadAt(offset=%d): %v", off, err)
+			}
+		}
+	}
+	if !bytes.Equal(got, api.data) {
+		t.Error("data read differs from the object")
+	}
+	if api.gets != 2 {
+		t.Errorf("GetObject was called %d times, want 2", api.gets)
+	}
+}
+
+// When the window grows, the new stream is read up to where the old one
+// was, so that requests around that position are not taken for seeks.
+func TestReaderGrowthKeepsTheStreamPosition(t *testing.T) {
+	const size, chunk = 16 * 1024 * 1024, 32 * 1024
+	r, api := newTestReader(t, size)
+	defer r.Close()
+	buf := make([]byte, chunk)
+	read := func(off int64) {
+		t.Helper()
+		if _, err := r.ReadAt(buf, off); err != nil {
+			t.Fatalf("ReadAt(offset=%d): %v", off, err)
+		}
+		if !bytes.Equal(buf, api.data[off:off+chunk]) {
+			t.Fatalf("data read at offset %d differs from the object", off)
+		}
+	}
+	// everything up to 3 MiB but one request, which then comes late
+	for off := int64(0); off < 3*1024*1024; off += chunk {
+		if off != 2*chunk {
+			read(off)
+		}
+	}
+	read(2 * chunk)
+	// ahead of where the stream was, within what is read through, and
+	// back to where it was
+	read(5 * 1024 * 1024)
+	read(3 * 1024 * 1024)
+	if api.gets != 2 {
+		t.Errorf("GetObject was called %d times, want 2", api.gets)
+	}
+}

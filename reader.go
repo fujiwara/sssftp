@@ -97,16 +97,24 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 	}
 	end := min(off+int64(len(p)), r.size)
 	streamPos := r.bufStart + int64(r.held)
-	if r.body != nil && off < r.bufStart && off >= r.streamStart && streamPos-off <= readWindow {
+	if r.body != nil && off < r.bufStart && off >= r.streamStart && streamPos-off <= maxReadBuffer {
 		// The stream has passed this request and its data is gone from
-		// the buffer, but a larger window would have had it: this
-		// client is further out of order than the window allows for.
-		// It gets the whole window at once, and the new stream begins
-		// where that window would begin now, since the requests sent
-		// along with this one can be anywhere in it. A new stream is
-		// then paid for once per file.
+		// the buffer, but the buffer of the full window would have had
+		// it: this client is further out of order than the window
+		// allows for. It gets the whole window at once, and a new
+		// stream that is read from where that buffer would begin up to
+		// where the old one was, since the requests sent along with
+		// this one can be anywhere in between, or just ahead. A new
+		// stream is then paid for once per file.
 		r.window = readWindow
-		if err := r.restart(max(r.streamStart, streamPos-readWindow)); err != nil {
+		start := max(r.streamStart, streamPos-maxReadBuffer)
+		if err := r.restart(start); err != nil {
+			r.failed(err)
+			return 0, err
+		}
+		if err := r.fill(max(start, streamPos-readSlack), streamPos); err != nil {
+			r.reset()
+			err = sftpError(err)
 			r.failed(err)
 			return 0, err
 		}
