@@ -40,12 +40,21 @@ close that completes the upload in S3 happens afterwards.
   large file, the time S3 takes to complete the multipart upload.
 - A failure at that point is not reported to the program that wrote the
   file.
-- An operation on the file right after writing it, such as a rename, can
-  reach the gateway before the upload is complete and fail.
+- An operation on the file right after writing it, such as a rename, is
+  not affected. The gateway handles the requests of a session other than
+  reads and writes one after the other, so a rename that follows a close
+  waits for the close to complete the upload. The compatibility run
+  renames files through sshfs as soon as they are written, some hundred
+  times, without a failure.
 
 This is how sshfs works with any server. It matters more here because
 the object does not exist at all until the close. The compatibility run
-waits for the object after each write through sshfs.
+waits for the object after each write through sshfs, before it looks for
+it in the backend.
+
+What is refused, with any client, is renaming or removing a file that the
+same connection still has open for writing: until the close, its object
+does not exist, or is still the one about to be replaced.
 
 ## Old clients
 

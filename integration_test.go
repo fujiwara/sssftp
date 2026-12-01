@@ -1701,6 +1701,105 @@ func TestTenantIsolation(t *testing.T) {
 	}
 }
 
+// A file that the connection has open for writing cannot be renamed or
+// removed: its object is not what the client thinks it is until the close.
+func TestRenameAndRemoveWhileWriting(t *testing.T) {
+	env := setup(t)
+	c := env.client(t)
+
+	for _, tc := range []struct {
+		name     string
+		existing bool // the file replaces an object that exists
+	}{
+		{"a new file", false},
+		{"a file that replaces another", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := fmt.Sprintf("open-%v.bin", tc.existing)
+			p := env.path(name)
+			if tc.existing {
+				putFile(t, c, p, []byte("old content"))
+			}
+			f, err := c.Create(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Write([]byte("new content")); err != nil {
+				t.Fatal(err)
+			}
+			wantStatus(t, "rename of a file open for writing", c.Rename(p, env.path("moved-"+name)), sftp.ErrSSHFxFailure)
+			wantStatus(t, "posix rename of a file open for writing", c.PosixRename(p, env.path("moved-"+name)), sftp.ErrSSHFxFailure)
+			wantStatus(t, "remove of a file open for writing", c.Remove(p), sftp.ErrSSHFxFailure)
+			putFile(t, c, env.path("other-"+name), []byte("other"))
+			wantStatus(t, "posix rename onto a file open for writing", c.PosixRename(env.path("other-"+name), p), sftp.ErrSSHFxFailure)
+
+			// Nothing was moved or removed, and the close stores the file.
+			if env.objectExists(t, "moved-"+name) {
+				t.Error("something was moved by a refused rename")
+			}
+			if tc.existing {
+				if got := getFile(t, c, p); string(got) != "old content" {
+					t.Errorf("before the close the file reads %q, want the old content", got)
+				}
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if got := getFile(t, c, p); string(got) != "new content" {
+				t.Errorf("after the close the file reads %q, want the new content", got)
+			}
+			// Once closed, it is a file like any other.
+			if err := c.Rename(p, env.path("moved-"+name)); err != nil {
+				t.Errorf("rename after the close: %v", err)
+			}
+			if err := c.Remove(env.path("moved-" + name)); err != nil {
+				t.Errorf("remove after the close: %v", err)
+			}
+		})
+	}
+}
+
+// A path opened for writing twice stays open for writing until both are
+// closed, whichever is closed first.
+func TestRenameWhileWritingTwice(t *testing.T) {
+	env := setup(t)
+	c := env.client(t)
+	p := env.path("twice.bin")
+
+	older, err := c.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := older.Write([]byte("older")); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := c.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newer.Write([]byte("newer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := newer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The older handle is still open.
+	wantStatus(t, "rename with the older handle open", c.Rename(p, env.path("twice-moved.bin")), sftp.ErrSSHFxFailure)
+	wantStatus(t, "remove with the older handle open", c.Remove(p), sftp.ErrSSHFxFailure)
+	if fi, err := c.Stat(p); err != nil || fi.Size() != int64(len("older")) {
+		t.Errorf("stat with the older handle open: %v, %v, want what the older handle has written", fi, err)
+	}
+	if err := older.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if env.objectExists(t, "twice-moved.bin") {
+		t.Error("something was moved by a refused rename")
+	}
+	if err := c.Rename(p, env.path("twice-moved.bin")); err != nil {
+		t.Errorf("rename after both were closed: %v", err)
+	}
+}
+
 func TestStatWhileWriting(t *testing.T) {
 	env := setup(t)
 	c := env.client(t)

@@ -58,6 +58,14 @@ These cannot be expressed as a streamed multipart upload. Each returns an error 
 
 Opening a file for writing always replaces the whole object.
 
+## Requests that follow a close
+
+A client may rename, read or remove a file right after closing it. The close is what completes the upload, and it can take as long as S3 takes to complete a multipart upload.
+
+Nothing special is needed for this. The SFTP library handles the requests of a session one after the other, reads and writes excepted, so whatever follows a close is not looked at until the close has returned. See [ADR 0024](../ADR/0024-no-waiting-for-a-closing-upload.md).
+
+A rename or a removal of a file that the same connection still has open for writing is refused, as is a rename onto such a file. Without that, the outcome would depend on what was there before: for a new file a rename would fail and a removal would report success for a file that the close then stores; for a file that replaces another, both would act on the old object.
+
 ## Visibility and failure
 
 - The object appears, or replaces the previous one, only when Close succeeds. Until then readers see the old state.

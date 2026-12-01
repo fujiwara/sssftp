@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,32 +46,54 @@ type handler struct {
 	// uploads are the files being written on this connection. Their
 	// objects do not exist in S3 until they are closed, but clients stat a
 	// file they have just opened for writing.
+	//
+	// A path can be open more than once. Each open is kept until it is
+	// closed, the newest last.
 	uploadsMu sync.Mutex
-	uploads   map[location]*uploader
+	uploads   map[location][]*uploader
 }
 
 func (h *handler) addUpload(loc location, u *uploader) {
 	h.uploadsMu.Lock()
 	defer h.uploadsMu.Unlock()
 	if h.uploads == nil {
-		h.uploads = make(map[location]*uploader)
+		h.uploads = make(map[location][]*uploader)
 	}
-	h.uploads[loc] = u
+	h.uploads[loc] = append(h.uploads[loc], u)
 }
 
 func (h *handler) removeUpload(loc location, u *uploader) {
 	h.uploadsMu.Lock()
 	defer h.uploadsMu.Unlock()
-	// a later open of the same path may have replaced it
-	if h.uploads[loc] == u {
+	open := slices.DeleteFunc(h.uploads[loc], func(o *uploader) bool { return o == u })
+	if len(open) == 0 {
 		delete(h.uploads, loc)
+		return
 	}
+	h.uploads[loc] = open
 }
 
+// notBeingWritten refuses an operation on a file that this connection has
+// open for writing. Its object does not exist yet, or is still the one
+// about to be replaced: a rename would fail or move the old content, and a
+// removal would report success for a file that the close then stores.
+func (h *handler) notBeingWritten(loc location) error {
+	if h.upload(loc) != nil {
+		return failure(loc.String() + " is open for writing")
+	}
+	return nil
+}
+
+// upload returns the upload of the newest open of loc for writing on this
+// connection, or nil if it is not open.
 func (h *handler) upload(loc location) *uploader {
 	h.uploadsMu.Lock()
 	defer h.uploadsMu.Unlock()
-	return h.uploads[loc]
+	open := h.uploads[loc]
+	if len(open) == 0 {
+		return nil
+	}
+	return open[len(open)-1]
 }
 
 // logRequest records an SFTP request at debug level. It shows which
@@ -322,6 +345,12 @@ func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool)
 		h.emit(&Event{Type: EventRename, Path: src.String(), Target: dst.String(), Err: err})
 	}()
 
+	if err := h.notBeingWritten(src); err != nil {
+		return err
+	}
+	if err := h.notBeingWritten(dst); err != nil {
+		return err
+	}
 	srcInfo, err := h.stat(ctx, src)
 	if err != nil {
 		return err
@@ -376,6 +405,10 @@ func (h *handler) remove(ctx context.Context, req *sftp.Request) (err error) {
 		return err
 	}
 	defer func() { h.emit(&Event{Type: EventRemove, Path: loc.String(), Err: err}) }()
+
+	if err := h.notBeingWritten(loc); err != nil {
+		return err
+	}
 
 	info, err := h.stat(ctx, loc)
 	if err != nil {
