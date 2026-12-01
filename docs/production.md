@@ -72,7 +72,7 @@ The counting is per process. A tenant with connections on several instances has 
 
 ## Sizing an instance
 
-Memory is decided by the transfers in progress, not by the connections. Measured with the defaults ([load-test.md](load-test.md)):
+Memory is decided by the transfers in progress, not by the connections. These are measurements of one load test with the defaults ([load-test.md](load-test.md)), on one machine with the storage service next to it. They are what to start from, not bounds: slow clients, a distant storage service, TLS to it and hours of running were not measured.
 
 | | Resident memory |
 |---|---|
@@ -82,12 +82,12 @@ Memory is decided by the transfers in progress, not by the connections. Measured
 | A connection that does nothing | 0.2 MiB |
 | The process itself | about 20 MiB |
 
-1. **Set `MaxUploads`** to what the memory of the instance carries: for an instance with 4 GiB, 40 uploads are 2.6 GiB at the most, which leaves room for downloads and connections.
+1. **Set `MaxUploads`** to what the memory of the instance carries, with headroom: for an instance with 4 GiB, 40 uploads come to an estimated 2.6 GiB, which leaves room for downloads, connections, and for the estimate being off. Then run a load that looks like yours against it ([bench/](../bench/README.md)) before relying on the number.
 2. **Set `MaxConnections`**, to a number the instance can hold even if all of them log in: connections that are being authenticated count too.
 3. **Set a memory limit on the process and `GOMEMLIMIT` somewhat below it**, so that the Go runtime collects garbage before the process is killed. With many small files or short connections, also raise `GOGC` (to 400, for example): a gateway with a small heap otherwise spends a third of its processor time collecting.
 4. **Leave `MaxOpenFiles` at 32** unless your clients need more. It is what bounds the memory one connection can hold.
 
-There is no limit on downloads of the whole server. They are bounded by the connections times the open files of each, and by the limits of the tenants.
+Budget downloads apart from uploads: `MaxUploads` does not limit them, and there is no limit on the downloads of the whole server. A connection can have up to `MaxOpenFiles` files open for reading at about 20 MiB each, so what bounds downloads is the connections times that, and the limits on open files of the tenants. Where downloads are many, it is the tenants' `MaxOpenFiles` that keeps them within the instance.
 
 Files larger than about 78 GiB need larger parts. Let them grow with the file, so that small uploads do not pay for it:
 
@@ -171,7 +171,7 @@ Give it as long as your largest transfers take, and tell the orchestrator to wai
 ## Logs, audit and metrics
 
 - **`Logger`** gets diagnostics: refused connections, limits that were reached, failures of the storage service.
-- **`EventHook`** gets one event per login, logout and file operation, with the user, the tenant, the client address, the path, the target of a rename, the bytes, and the error of an operation that failed. It is the audit trail. Setting it replaces the default, which writes the events to `Logger`, so record all of these: `auditLog` in [example_test.go](../example_test.go) does. It is called on the path of the request, so hand events to something that does not block.
+- **`EventHook`** gets one event per login, logout and file operation, with the user, the tenant, the client address, the path, the target of a rename, the bytes, and the error of an operation that failed. It is the record of what users did to files, and it is not complete as an audit of everything that was tried. There is an event for a login that succeeded, and for a read, write, remove, mkdir, rmdir and rename of a file that was opened or attempted; there is none for a failed login, for a connection that a limit refused, for a listing or a stat, or for a file that could not be opened. The event of a read has the bytes that were sent but not an error. Failed logins and refusals are in `Logger`, and every operation with its outcome, the failed ones included, is told to the `Observer`: an audit that needs failed attempts has to take them from there. Setting it replaces the default, which writes the events to `Logger`, so record all of these: `auditLog` in [example_test.go](../example_test.go) does. It is called on the path of the request, so hand events to something that does not block.
 - **`Observer`** is told of connections, logins and operations as they happen. The `otelsftp` package turns that into OpenTelemetry metrics and traces, the calls to S3 included:
 
 ```go
@@ -187,7 +187,8 @@ Worth an alert: operations with the outcome `limit_exceeded` (a limit is too low
 
 - **Expire incomplete multipart uploads** with a lifecycle rule. The gateway aborts an upload whose connection is lost, but a process that is killed cannot, and the parts it had sent stay and are charged for.
 - **Scope the credentials.** They are the only access control there is.
-- **Timeouts.** A call to S3 that carries no data is given 30 seconds, and a transfer on which no byte moves for 5 minutes is failed. A storage service that takes longer to complete a large multipart upload in silence needs a longer `S3StallTimeout`.
+- **Timeouts.** A call to S3 that is answered at once (head, list, delete, and the start and the abort of a multipart upload) is given 30 seconds (`S3Timeout`). Calls that carry data or take as long as the object is large have no such bound: reads, the upload of parts, the completion of a multipart upload, and the copy behind a rename. What ends those when they hang is `S3StallTimeout`, which fails a call when no byte has moved on its connection for 5 minutes. A storage service that takes longer than that to complete a large multipart upload or a copy in silence needs a longer one.
+- **An HTTP client of your own removes the stall timeout.** It is built into the HTTP client the library makes. If `ConfigureS3` sets another, nothing ends a stalled transfer unless that client does: give it an equivalent, a deadline on reads and writes of its connections that is renewed while bytes move.
 
 ## What to tell your users
 
