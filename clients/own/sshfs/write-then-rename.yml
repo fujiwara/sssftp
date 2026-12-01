@@ -1,0 +1,51 @@
+desc: Rename files right after writing them, which a mount may do before it has closed them
+steps:
+  small:
+    desc: many small files, each renamed as soon as cp has returned
+    exec:
+      command: |
+        mkdir -p "$MNT/race"
+        for i in $(seq 1 100); do
+          cp "$FIXTURES/1k.bin" "$MNT/race/a$i" && mv "$MNT/race/a$i" "$MNT/race/b$i" || exit 1
+        done
+    test: current.exit_code == 0
+  small_stored:
+    exec:
+      command: |
+        for i in $(seq 1 100); do
+          wait-object "race/b$i" && no-object "race/a$i" || exit 1
+        done
+        same-object race/b100 $FIXTURES/1k.bin
+    test: current.exit_code == 0
+  large:
+    desc: a file of several multipart parts, whose close takes the longest
+    exec:
+      command: |
+        cp "$FIXTURES/big.bin" "$MNT/race/big-a" && mv "$MNT/race/big-a" "$MNT/race/big-b"
+    test: current.exit_code == 0
+  large_stored:
+    exec:
+      command: |
+        wait-object race/big-b && no-object race/big-a && same-object race/big-b $FIXTURES/big.bin
+    test: current.exit_code == 0
+  same_process:
+    desc: written and renamed by one process, with nothing in between
+    exec:
+      command: |
+        python3 - "$MNT/race" "$FIXTURES/1k.bin" <<'PY'
+        import os, sys
+        d, src = sys.argv[1], sys.argv[2]
+        data = open(src, "rb").read()
+        for i in range(100):
+            with open(f"{d}/p-a{i}", "wb") as f:
+                f.write(data)
+            os.rename(f"{d}/p-a{i}", f"{d}/p-b{i}")
+        PY
+    test: current.exit_code == 0
+  same_process_stored:
+    exec:
+      command: |
+        for i in $(seq 0 99); do
+          wait-object "race/p-b$i" && no-object "race/p-a$i" || exit 1
+        done
+    test: current.exit_code == 0
