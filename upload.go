@@ -57,6 +57,8 @@ type uploader struct {
 	cfg    uploadConfig
 	// onClose is called once when the upload finishes or fails.
 	onClose func(written int64, err error)
+	// act, if set, is told when a write or the close is being served.
+	act *activity
 
 	// received is pos, readable without mu: Close holds mu for as long as
 	// completing the upload takes.
@@ -101,6 +103,7 @@ func newUploader(ctx context.Context, client uploadAPI, bucket, key string, cfg 
 
 // WriteAt implements io.WriterAt. It is safe for concurrent use.
 func (u *uploader) WriteAt(p []byte, off int64) (int, error) {
+	defer u.act.begin()()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.closed {
@@ -261,6 +264,8 @@ func (u *uploader) TransferError(err error) {
 
 // Close completes the upload. The object becomes visible only if Close succeeds.
 func (u *uploader) Close() error {
+	// Completing a large upload can take long; it is not idleness.
+	defer u.act.begin()()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.closed {

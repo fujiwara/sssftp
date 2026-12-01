@@ -32,4 +32,4 @@ Designed for but not implemented yet:
 - PROXY protocol
 - Audit event delivery beyond logging
 - Metrics and traces
-- Connection limits, idle timeout, graceful shutdown
+- Graceful shutdown

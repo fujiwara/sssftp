@@ -33,6 +33,24 @@ type Server struct {
 	// See MemoryAuthLimiter.
 	AuthLimiter AuthLimiter
 
+	// MaxConnections is the number of connections served at once,
+	// connections that have not logged in yet included. Further
+	// connections are closed as they arrive. Zero means no limit.
+	MaxConnections int
+	// MaxConnectionsPerUser is the number of connections one user
+	// (Session.User) may have at once. A further login is closed right
+	// after it authenticates. Zero means no limit.
+	MaxConnectionsPerUser int
+	// IdleTimeout closes a connection on which no SFTP request has been
+	// served for this long. A request that is still being served, such
+	// as the close that completes a large upload, is not idleness. Zero
+	// means connections are never closed for being idle.
+	IdleTimeout time.Duration
+	// HandshakeTimeout is how long a connection may take to complete the
+	// SSH handshake, authentication included. If zero,
+	// DefaultHandshakeTimeout is used.
+	HandshakeTimeout time.Duration
+
 	// EventHook receives login and file operation events.
 	// If nil, events are written to Logger.
 	EventHook EventHook
@@ -46,6 +64,8 @@ type Server struct {
 	// in memory per file being uploaded. If zero, DefaultReorderBufferSize
 	// is used.
 	ReorderBufferSize int
+
+	limits connLimits
 }
 
 // errAuthLimited refuses an authentication attempt because of the
@@ -170,6 +190,12 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 	defer stop()
 
 	logger := s.logger().With("remote_addr", nc.RemoteAddr().String())
+	if !s.limits.acquire(s.MaxConnections) {
+		logger.WarnContext(ctx, "connection refused: too many connections", "max_connections", s.MaxConnections)
+		nc.Close()
+		return
+	}
+	defer s.limits.release()
 	limiter := s.AuthLimiter
 	if limiter != nil && !limiter.Allow(ctx, &AuthRequest{RemoteAddr: nc.RemoteAddr()}) {
 		logger.InfoContext(ctx, "connection refused by the authentication limit")
@@ -203,7 +229,15 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 			limiter.Record(ctx, &AuthRequest{User: meta.User(), RemoteAddr: nc.RemoteAddr()}, false)
 		}
 	}
+	// A connection that does not complete the handshake in time is
+	// closed, so that it does not hold a slot of MaxConnections.
+	handshakeTimeout := s.HandshakeTimeout
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = DefaultHandshakeTimeout
+	}
+	nc.SetDeadline(time.Now().Add(handshakeTimeout))
 	conn, chans, reqs, err := ssh.NewServerConn(nc, &connCfg)
+	nc.SetDeadline(time.Time{})
 	if err != nil {
 		logger.DebugContext(ctx, "ssh handshake failed", "error", err)
 		// A client may offer several keys before the right one, so
@@ -227,6 +261,12 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 	if user == "" {
 		user = conn.User()
 	}
+	if !s.limits.acquireUser(user, s.MaxConnectionsPerUser) {
+		logger.WarnContext(ctx, "connection refused: too many connections of the user",
+			"user", user, "max_connections_per_user", s.MaxConnectionsPerUser)
+		return
+	}
+	defer s.limits.releaseUser(user)
 	hook := s.eventHook()
 	emit := func(ev *Event) {
 		ev.Time = time.Now()
@@ -247,6 +287,10 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 		emit:      emit,
 		logger:    logger.With("user", user),
 	}
+	if s.IdleTimeout > 0 {
+		h.act = newActivity()
+		go s.closeWhenIdle(ctx, logger.With("user", user), nc, h.act)
+	}
 	home := cleanPath(sess.HomeDirectory)
 
 	go ssh.DiscardRequests(reqs)
@@ -263,6 +307,27 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 			continue
 		}
 		wg.Go(func() { s.serveSession(ctx, logger, ch, chReqs, h, home) })
+	}
+}
+
+// closeWhenIdle closes nc once nothing has been served on it for
+// IdleTimeout. It returns when ctx, the context of the connection, is done.
+func (s *Server) closeWhenIdle(ctx context.Context, logger *slog.Logger, nc net.Conn, act *activity) {
+	// Checked a few times per timeout, so a connection is closed at most
+	// a quarter of the timeout late.
+	ticker := time.NewTicker(max(s.IdleTimeout/4, time.Millisecond))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if act.idleFor() >= s.IdleTimeout {
+				logger.InfoContext(ctx, "closing an idle connection", "idle_timeout", s.IdleTimeout.String())
+				nc.Close()
+				return
+			}
+		}
 	}
 }
 

@@ -64,6 +64,22 @@ err := srv.Serve(ctx, listener)
 - `Serve` takes a `net.Listener` so the embedding program controls how connections arrive.
 - `Serve` runs until its context is canceled. It then closes the listener and all connections, which aborts uploads in progress. Waiting for transfers to finish is left to the future `Shutdown`.
 - `UploadConcurrency` and `ReorderBufferSize` tune memory use per upload. See [upload.md](upload.md).
+- `MaxConnections`, `MaxConnectionsPerUser`, `IdleTimeout` and `HandshakeTimeout` limit connections. See [below](#limits-on-connections).
+
+## Limits on connections
+
+| Setting | Effect |
+|---|---|
+| `MaxConnections` | Connections served at once, those that have not logged in yet included. A further connection is closed as it arrives |
+| `MaxConnectionsPerUser` | Connections of one user (`Session.User`) at once. A further login is closed right after it authenticates |
+| `IdleTimeout` | A connection on which no SFTP request has been served for this long is closed |
+| `HandshakeTimeout` | A connection that has not completed the SSH handshake, authentication included, after this long is closed. Two minutes by default |
+
+All but the handshake timeout are off by default in the library. The reference server sets an idle timeout of ten minutes.
+
+What idle means: no SFTP request is being served, and none has been for the timeout. A request that takes long, such as the close that completes a large upload, is not idleness. An open file on which nothing is read or written is: such a connection is closed, which aborts the upload. SSH keepalive messages are not SFTP requests and do not keep a connection open. See [ADR 0019](../ADR/0019-connection-limits-and-idle-timeout.md).
+
+Memory use of the gateway is bounded by `MaxConnections` times the memory of the transfers one connection can run, which the client decides by how many files it opens at once.
 
 ## SSH surface
 
@@ -88,7 +104,6 @@ These are not implemented in the proof of concept. The structure above leaves ro
 | PROXY protocol | A wrapped `net.Listener` passed to `Serve`. The real client address then appears in `AuthRequest.RemoteAddr` and in events |
 | Audit events | `EventHook` receives login and file operation events. The default implementation logs them with `slog` |
 | Metrics and traces | The connection context carries through all layers. Instrumentation attaches to the S3 client middleware and to `EventHook` |
-| Connection limits, idle timeout | `Server` tracks connections. Limits become `Server` settings |
 | Graceful shutdown | `Server.Shutdown(ctx)` stops accepting and waits for connections with transfers in progress |
 
 Events must never contain secrets (passwords, secret access keys).

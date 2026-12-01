@@ -30,6 +30,9 @@ type handler struct {
 	uploadCfg uploadConfig
 	emit      func(ev *Event)
 	logger    *slog.Logger
+	// act, if set, is told when a request is being served, for the idle
+	// timeout.
+	act *activity
 
 	// uploads are the files being written on this connection. Their
 	// objects do not exist in S3 until they are closed, but clients stat a
@@ -155,6 +158,7 @@ func (h *handler) stat(ctx context.Context, loc location) (*fileInfo, error) {
 // Fileread implements sftp.FileReader.
 func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	h.logRequest(req)
+	defer h.act.begin()()
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
@@ -163,9 +167,11 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	if err != nil {
 		return nil, sftpError(err)
 	}
-	return newReader(h.ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64) {
+	r := newReader(h.ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64) {
 		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n})
-	}), nil
+	})
+	r.act = h.act
+	return r, nil
 }
 
 // Filewrite implements sftp.FileWriter.
@@ -174,6 +180,7 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 // for both reading and writing are accepted, but can only be written.
 func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 	h.logRequest(req)
+	defer h.act.begin()()
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
@@ -193,6 +200,7 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 		h.removeUpload(loc, u)
 		h.emit(&Event{Type: EventWrite, Path: loc.String(), Bytes: n, Err: err})
 	})
+	u.act = h.act
 	h.addUpload(loc, u)
 	return u, nil
 }
@@ -200,6 +208,7 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 // Filecmd implements sftp.FileCmder.
 func (h *handler) Filecmd(req *sftp.Request) error {
 	h.logRequest(req)
+	defer h.act.begin()()
 	ctx := req.Context()
 	switch req.Method {
 	case "Setstat":
@@ -225,6 +234,7 @@ func (h *handler) Filecmd(req *sftp.Request) error {
 // PosixRename implements sftp.PosixRenameFileCmder.
 func (h *handler) PosixRename(req *sftp.Request) error {
 	h.logRequest(req)
+	defer h.act.begin()()
 	return h.rename(req.Context(), req, true)
 }
 
@@ -370,6 +380,7 @@ func (h *handler) rmdir(ctx context.Context, req *sftp.Request) (err error) {
 // Filelist implements sftp.FileLister.
 func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 	h.logRequest(req)
+	defer h.act.begin()()
 	loc, err := h.resolver.Resolve(req.Filepath)
 	if err != nil {
 		return nil, err
@@ -379,7 +390,7 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 		if loc.isRoot() {
 			return h.listBuckets(h.ctx)
 		}
-		l := &objectLister{ctx: h.ctx, client: h.client, loc: loc}
+		l := &objectLister{ctx: h.ctx, client: h.client, loc: loc, act: h.act}
 		// Load the first page now, to report a missing directory on open.
 		if err := l.fetch(); err != nil {
 			return nil, sftpError(err)
@@ -442,6 +453,7 @@ type objectLister struct {
 	token     *string
 	done      bool
 	sawMarker bool
+	act       *activity
 }
 
 // fetch loads the next page of entries.
@@ -477,6 +489,7 @@ func (l *objectLister) fetch() error {
 }
 
 func (l *objectLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
+	defer l.act.begin()()
 	if offset < l.base {
 		return 0, failure("directory listing cannot be rewound")
 	}
