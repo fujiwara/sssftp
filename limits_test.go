@@ -116,3 +116,17 @@ func TestActivityConcurrent(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+func TestIdleTimeoutDefault(t *testing.T) {
+	for _, tc := range []struct {
+		set, want time.Duration
+	}{
+		{0, DefaultIdleTimeout},
+		{time.Minute, time.Minute},
+		{-1, 0},
+	} {
+		if got := (&Server{IdleTimeout: tc.set}).idleTimeout(); got != tc.want {
+			t.Errorf("IdleTimeout %v gives a timeout of %v, want %v", tc.set, got, tc.want)
+		}
+	}
+}

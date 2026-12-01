@@ -77,10 +77,10 @@ err := srv.Serve(ctx, listener)
 | `MaxOpenFiles` | Files and directories one connection may have open at once, over all its sessions. 32 by default. An open past it is refused |
 | `MaxUploads` | Uploads in progress at once on the whole server. An open for writing past it is refused |
 | `Session.TenantLimits` | Connections, uploads and open files of a tenant, over all its users. Returned by the authenticator, not a setting of the server. See [authentication.md](authentication.md#tenants-and-their-limits) |
-| `IdleTimeout` | A connection on which no SFTP request has been served for this long is closed |
+| `IdleTimeout` | A connection on which no SFTP request has been served for this long is closed. 30 minutes by default; a negative value turns it off |
 | `HandshakeTimeout` | A connection that has not completed the SSH handshake, authentication included, after this long is closed. Two minutes by default |
 
-All but the handshake timeout and the limit on open files are off by default in the library. The reference server sets an idle timeout of ten minutes.
+The handshake timeout, the idle timeout and the limit on open files are on by default in the library; the others are off. The reference server sets an idle timeout of ten minutes.
 
 What idle means: no SFTP request is being served, and none has been for the timeout. A request that takes long, such as the close that completes a large upload, is not idleness. An open file on which nothing is read or written is: such a connection is closed, which aborts the upload. SSH keepalive messages are not SFTP requests and do not keep a connection open. See [ADR 0019](../ADR/0019-connection-limits-and-idle-timeout.md).
 
