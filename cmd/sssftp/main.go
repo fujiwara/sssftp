@@ -44,6 +44,8 @@ type options struct {
 	maxUserConns   int
 	idleTimeout    time.Duration
 	shutdownWait   time.Duration
+	proxyProtocol  bool
+	proxyTrusted   []string
 	authFailures   int
 	authWindow     time.Duration
 	debug          bool
@@ -64,6 +66,9 @@ func parseOptions(args []string) (*options, error) {
 	fl.IntVar(&o.maxConns, "max-connections", 0, "connections served at once; 0 means no limit")
 	fl.IntVar(&o.maxUserConns, "max-connections-per-user", 0, "connections one user may have at once; 0 means no limit")
 	fl.DurationVar(&o.idleTimeout, "idle-timeout", 10*time.Minute, "close a connection with no SFTP request for this long; 0 disables")
+	var proxyTrusted string
+	fl.BoolVar(&o.proxyProtocol, "proxy-protocol", false, "read the client address from a PROXY protocol header, for use behind a load balancer; needs -proxy-protocol-trusted")
+	fl.StringVar(&proxyTrusted, "proxy-protocol-trusted", "", "comma-separated networks (CIDR) or addresses of the load balancers: connections from them must begin with a PROXY protocol header, and no header is believed from anywhere else")
 	fl.DurationVar(&o.shutdownWait, "shutdown-timeout", 30*time.Second, "on SIGTERM or SIGINT, wait this long for transfers in progress before closing their connections")
 	fl.IntVar(&o.authFailures, "auth-max-failures", 10, "failed authentication attempts allowed per remote address within -auth-failure-window; 0 disables the limit")
 	fl.DurationVar(&o.authWindow, "auth-failure-window", time.Minute, "time window of -auth-max-failures")
@@ -78,6 +83,17 @@ func parseOptions(args []string) (*options, error) {
 	}
 	if o.maxConns < 0 || o.maxUserConns < 0 {
 		return nil, errors.New("invalid -max-connections or -max-connections-per-user: must not be negative")
+	}
+	trusted, err := parseTrustedNetworks(proxyTrusted)
+	if err != nil {
+		return nil, fmt.Errorf("invalid -proxy-protocol-trusted: %w", err)
+	}
+	o.proxyTrusted = trusted
+	if o.proxyProtocol && len(trusted) == 0 {
+		return nil, errors.New("-proxy-protocol needs -proxy-protocol-trusted: a PROXY header must not be believed from just anywhere")
+	}
+	if !o.proxyProtocol && len(trusted) > 0 {
+		return nil, errors.New("-proxy-protocol-trusted is set without -proxy-protocol")
 	}
 	if o.shutdownWait < 0 {
 		return nil, fmt.Errorf("invalid -shutdown-timeout %v: must not be negative", o.shutdownWait)
@@ -152,12 +168,18 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if o.proxyProtocol {
+		if l, err = withProxyProtocol(l, o.proxyTrusted); err != nil {
+			return err
+		}
+	}
 	logger.Info("sssftp started",
 		"version", sssftp.Version,
 		"listen", l.Addr().String(),
 		"host_key_fingerprint", ssh.FingerprintSHA256(hostKey.PublicKey()),
 		"access_key_login", o.accessKeyLogin,
 		"public_key_login", o.users != "",
+		"proxy_protocol", o.proxyProtocol,
 	)
 	// ctx is done on the first SIGTERM or SIGINT. The server then stops
 	// accepting connections and lets transfers in progress finish.

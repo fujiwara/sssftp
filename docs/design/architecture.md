@@ -81,6 +81,26 @@ What idle means: no SFTP request is being served, and none has been for the time
 
 Memory use of the gateway is bounded by `MaxConnections` times the memory of the transfers one connection can run, which the client decides by how many files it opens at once.
 
+## Behind a load balancer
+
+Behind a layer 4 load balancer the gateway sees the balancer's address as the remote address of every connection. That address is what the logs and events show and what the authentication limit counts by, so it has to be the client's.
+
+The PROXY protocol solves this: the balancer sends the client's address in a header before the SSH stream. The library does not implement it. `Serve` takes a `net.Listener`, and a listener that reads the header and reports the client's address as `RemoteAddr` is all it takes:
+
+```go
+import "github.com/pires/go-proxyproto"
+
+policy, err := proxyproto.PolicyFromRanges(balancerNetworks, proxyproto.REQUIRE, proxyproto.SKIP)
+// ...
+err = srv.Serve(ctx, &proxyproto.Listener{Listener: l, ConnPolicy: policy})
+```
+
+The header must be believed only from the balancers. From anywhere else a client could claim any address, and with it escape the authentication limit or put another address in the audit log. With the policy above, a connection from a balancer network must begin with a header, and a connection from anywhere else is served with its own address, without anything it sends being read as a header.
+
+The reference server does this with `-proxy-protocol` and `-proxy-protocol-trusted`, which is required with it. See [ADR 0021](../ADR/0021-proxy-protocol-in-the-reference-server.md).
+
+The header is read when the connection is first used, within the handshake timeout and with a timeout of its own of ten seconds, so a balancer that connects and sends nothing does not block other connections.
+
 ## Shutdown
 
 `Server.Shutdown(ctx)` stops the server without cutting off transfers:
@@ -118,7 +138,6 @@ These are not implemented in the proof of concept. The structure above leaves ro
 
 | Feature | Where it attaches |
 |---|---|
-| PROXY protocol | A wrapped `net.Listener` passed to `Serve`. The real client address then appears in `AuthRequest.RemoteAddr` and in events |
 | Audit events | `EventHook` receives login and file operation events. The default implementation logs them with `slog` |
 | Metrics and traces | The connection context carries through all layers. Instrumentation attaches to the S3 client middleware and to `EventHook` |
 

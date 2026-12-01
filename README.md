@@ -56,6 +56,8 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | `-max-connections` | `0` | Connections served at once. `0` means no limit |
 | `-max-connections-per-user` | `0` | Connections one user may have at once. `0` means no limit |
 | `-idle-timeout` | `10m` | Close a connection with no SFTP request for this long. `0` disables |
+| `-proxy-protocol` | `false` | Read the client address from a PROXY protocol header (v1 or v2), for use behind a load balancer |
+| `-proxy-protocol-trusted` | | Comma-separated networks (CIDR) or addresses of the load balancers. Required with `-proxy-protocol`: connections from them must begin with a header, and no header is believed from anywhere else |
 | `-shutdown-timeout` | `30s` | On SIGTERM or SIGINT, wait this long for transfers in progress before closing their connections |
 | `-auth-max-failures` | `10` | Failed authentication attempts allowed per remote address within the window. `0` disables the limit |
 | `-auth-failure-window` | `1m` | Time window of `-auth-max-failures` |
