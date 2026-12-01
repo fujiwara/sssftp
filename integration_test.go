@@ -2657,3 +2657,158 @@ func TestUploadSplitOverConnections(t *testing.T) {
 		t.Errorf("the object has %d bytes that are not the first part of %d bytes", len(got), half)
 	}
 }
+
+// byType returns the recorded events of the given type.
+func (r *eventRecorder) byType(typ sssftp.EventType) []sssftp.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var found []sssftp.Event
+	for _, ev := range r.events {
+		if ev.Type == typ {
+			found = append(found, ev)
+		}
+	}
+	return found
+}
+
+// What failed is an event too: an audit wants the attempts, not only what
+// succeeded.
+func TestEventsOfFailures(t *testing.T) {
+	t.Run("a wrong password", func(t *testing.T) {
+		env := setup(t)
+		if conn, err := env.dialSSH(env.accessKey, ssh.Password("wrong")); err == nil {
+			conn.Close()
+			t.Fatal("a wrong password logged in")
+		}
+		eventually(t, "the event of the failed login", func() error {
+			evs := env.events.byType(sssftp.EventLoginFailed)
+			if len(evs) != 1 {
+				return fmt.Errorf("%d events", len(evs))
+			}
+			ev := evs[0]
+			if ev.User != env.accessKey || ev.Method != "password" || ev.Err == nil || ev.RemoteAddr == nil || ev.Time.IsZero() {
+				t.Errorf("unexpected event: %+v", ev)
+			}
+			return nil
+		})
+		if evs := env.events.byType(sssftp.EventLogin); len(evs) != 0 {
+			t.Errorf("login events after a failed login: %+v", evs)
+		}
+	})
+
+	t.Run("public keys that are not the user's", func(t *testing.T) {
+		env := setup(t)
+		// Several keys are offered on one connection: one failure.
+		if conn, err := env.dialSSH("alice", ssh.PublicKeys(newSigner(t), newSigner(t))); err == nil {
+			conn.Close()
+			t.Fatal("unknown keys logged in")
+		}
+		eventually(t, "the event of the failed login", func() error {
+			evs := env.events.byType(sssftp.EventLoginFailed)
+			if len(evs) != 1 {
+				return fmt.Errorf("%d events", len(evs))
+			}
+			if ev := evs[0]; ev.User != "alice" || ev.Method != "publickey" || ev.Err == nil {
+				t.Errorf("unexpected event: %+v", ev)
+			}
+			return nil
+		})
+	})
+
+	t.Run("a login", func(t *testing.T) {
+		env := setup(t)
+		conn, err := env.dialSSH("alice", ssh.PublicKeys(env.userKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		eventually(t, "the login event", func() error {
+			evs := env.events.byType(sssftp.EventLogin)
+			if len(evs) != 1 {
+				return fmt.Errorf("%d events", len(evs))
+			}
+			if ev := evs[0]; ev.User != "alice" || ev.Method != "publickey" || ev.Err != nil {
+				t.Errorf("unexpected event: %+v", ev)
+			}
+			return nil
+		})
+		if evs := env.events.byType(sssftp.EventLoginFailed); len(evs) != 0 {
+			t.Errorf("failed login events of a login that succeeded: %+v", evs)
+		}
+	})
+
+	t.Run("a login past the limit of the user", func(t *testing.T) {
+		env := setup(t, func(srv *sssftp.Server) { srv.MaxConnectionsPerUser = 1 })
+		env.client(t)
+		conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+		if err == nil {
+			_, err = sftp.NewClient(conn)
+			conn.Close()
+		}
+		if err == nil {
+			t.Fatal("a second connection of the user was served")
+		}
+		eventually(t, "the event of the refused login", func() error {
+			evs := env.events.byType(sssftp.EventLoginRefused)
+			if len(evs) != 1 {
+				return fmt.Errorf("%d events", len(evs))
+			}
+			ev := evs[0]
+			if ev.User != env.accessKey || ev.Method != "password" || !errors.Is(ev.Err, sssftp.ErrLimitExceeded) {
+				t.Errorf("unexpected event: %+v", ev)
+			}
+			return nil
+		})
+		// It was not a login: one login event, of the first connection.
+		if evs := env.events.byType(sssftp.EventLogin); len(evs) != 1 {
+			t.Errorf("%d login events, want 1", len(evs))
+		}
+	})
+
+	t.Run("files that cannot be opened", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		missing := env.path("no-such-file.bin")
+		if _, err := c.Open(missing); err == nil {
+			t.Fatal("a file that does not exist was opened")
+		}
+		if evs := env.events.find(sssftp.EventRead, missing); len(evs) != 1 || evs[0].Err == nil || evs[0].Bytes != 0 {
+			t.Errorf("read events of a file that does not exist: %+v", evs)
+		}
+		// A directory cannot be opened for writing.
+		dir := env.path("a-directory")
+		if err := c.Mkdir(dir); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Create(dir); err == nil {
+			t.Fatal("a directory was opened for writing")
+		}
+		if evs := env.events.find(sssftp.EventWrite, dir); len(evs) != 1 || evs[0].Err == nil {
+			t.Errorf("write events of a directory: %+v", evs)
+		}
+	})
+
+	t.Run("an open past the limit", func(t *testing.T) {
+		env := setup(t, func(srv *sssftp.Server) { srv.MaxOpenFiles = 1 })
+		c := env.client(t)
+		p := env.path("one.bin")
+		putFile(t, c, p, []byte("x"))
+		f, err := c.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := c.Open(p); err == nil {
+			t.Fatal("a second file was opened with a limit of one")
+		}
+		var refused []sssftp.Event
+		for _, ev := range env.events.find(sssftp.EventRead, p) {
+			if ev.Err != nil {
+				refused = append(refused, ev)
+			}
+		}
+		if len(refused) != 1 || !errors.Is(refused[0].Err, sssftp.ErrLimitExceeded) {
+			t.Errorf("events of the refused open: %+v", refused)
+		}
+	})
+}

@@ -258,11 +258,20 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	return r, nil
 }
 
-func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(error, int64)) (*reader, error) {
+func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(error, int64)) (_ *reader, err error) {
+	// A file that could not be opened is an event too: an audit wants
+	// the attempts that failed.
+	path := req.Filepath
+	defer func() {
+		if err != nil {
+			h.emit(&Event{Type: EventRead, Path: path, Err: err})
+		}
+	}()
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
 	}
+	path = loc.String()
 	// The handle is counted before S3 is asked, so that an open past the
 	// limit costs nothing there.
 	closed, err := h.conn.fileOpened()
@@ -275,7 +284,7 @@ func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(erro
 		return nil, sftpError(err)
 	}
 	r := newReader(ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64, err error) {
-		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n})
+		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n, Err: err})
 		end(err, n)
 		closed()
 	})
@@ -299,11 +308,18 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 	return u, nil
 }
 
-func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(error, int64)) (*uploader, error) {
+func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(error, int64)) (_ *uploader, err error) {
+	path := req.Filepath
+	defer func() {
+		if err != nil {
+			h.emit(&Event{Type: EventWrite, Path: path, Err: err})
+		}
+	}()
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
 	}
+	path = loc.String()
 	if req.Pflags().Append {
 		return nil, unsupported("append")
 	}

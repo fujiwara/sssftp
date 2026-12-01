@@ -506,6 +506,14 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		limiter.Record(recordCtx, &AuthRequest{User: user, RemoteAddr: nc.RemoteAddr()}, success)
 	}
 
+	// emitLogin emits an event about a login, or about one that failed.
+	hook := s.eventHook()
+	emitLogin := func(ev *Event) {
+		ev.Time = time.Now()
+		ev.RemoteAddr = nc.RemoteAddr()
+		hook.HandleEvent(context.WithoutCancel(ctx), ev)
+	}
+
 	// What authentication on this connection came to, for the limiter.
 	// The callback is called by the handshake below, on this goroutine's
 	// behalf, before NewServerConn returns.
@@ -535,9 +543,12 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		if err == nil || method == "none" || errors.Is(err, errAuthLimited) {
 			return
 		}
-		logger.InfoContext(ctx, "authentication attempt failed", "user", meta.User(), "method", method)
+		// Every attempt, for diagnosis. What counts as a failed login is
+		// an event, below and after the handshake.
+		logger.DebugContext(ctx, "authentication attempt failed", "user", meta.User(), "method", method)
 		if method == "password" {
 			record(meta.User(), "password", false)
+			emitLogin(&Event{Type: EventLoginFailed, User: meta.User(), Method: "password", Err: ErrAuthFailed})
 		}
 	}
 	conn, chans, reqs, err := ssh.NewServerConn(nc, &connCfg)
@@ -555,6 +566,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		// connection ends without a login.
 		if publicKeyTried {
 			record(user, "publickey", false)
+			emitLogin(&Event{Type: EventLoginFailed, User: user, Method: "publickey", Err: ErrAuthFailed})
 		}
 		return
 	}
@@ -573,9 +585,17 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	if user == "" {
 		user = conn.User()
 	}
+	// refuse tells of a login that authenticated and is closed for a limit.
+	refuse := func(err error) {
+		emitLogin(&Event{
+			Type: EventLoginRefused, User: user, Tenant: sess.Tenant, Method: loginMethod,
+			ClientVersion: string(conn.ClientVersion()), Err: err,
+		})
+	}
 	if !s.limits.acquireUser(user, s.MaxConnectionsPerUser) {
-		logger.WarnContext(ctx, "connection refused: too many connections of the user",
+		logger.DebugContext(ctx, "connection refused: too many connections of the user",
 			"user", user, "max_connections_per_user", s.MaxConnectionsPerUser)
+		refuse(fmt.Errorf("too many connections of the user (%d): %w", s.MaxConnectionsPerUser, ErrLimitExceeded))
 		return
 	}
 	defer s.limits.releaseUser(user)
@@ -583,13 +603,13 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	tenant := newTenantUse(&s.limits.tenants, sess)
 	releaseTenantConn, ok := tenant.acquireConn()
 	if !ok {
-		logger.WarnContext(ctx, "connection refused: too many connections of the tenant",
+		logger.DebugContext(ctx, "connection refused: too many connections of the tenant",
 			"user", user, "tenant", sess.Tenant, "max_connections", sess.TenantLimits.MaxConnections)
+		refuse(fmt.Errorf("too many connections of the tenant (%d): %w", sess.TenantLimits.MaxConnections, ErrLimitExceeded))
 		return
 	}
 	defer releaseTenantConn()
 	state.setTenant(tenant)
-	hook := s.eventHook()
 	emit := func(ev *Event) {
 		ev.Time = time.Now()
 		ev.User = user
@@ -599,7 +619,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		// events of a connection are emitted.
 		hook.HandleEvent(context.WithoutCancel(ctx), ev)
 	}
-	emit(&Event{Type: EventLogin, ClientVersion: string(conn.ClientVersion())})
+	emit(&Event{Type: EventLogin, ClientVersion: string(conn.ClientVersion()), Method: loginMethod})
 	defer emit(&Event{Type: EventLogout})
 
 	st := s.s3Settings()
