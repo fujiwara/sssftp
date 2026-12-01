@@ -23,7 +23,7 @@ Refuse a rename or a removal of a file that the same connection has open for wri
 
 ## Consequences
 
-- No new code, and nothing that can block the single worker of a session.
+- No mechanism for waiting is added, so nothing new can block the single worker of a session. The gateway does change in one way: it keeps track of every open upload of a path, to refuse the rename and the removal.
 - The behavior depends on the SFTP library handling non-transfer requests in order. An update that changed this would be caught by the scenario.
 - Renaming or removing a file that is still open for writing on the same connection is refused with a message that says why. Supporting it would mean applying the rename when the file is closed, which was not needed by any client tested.
 - Another connection is not refused: it sees the state before the upload, as it does for everything else.
