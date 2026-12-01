@@ -78,7 +78,7 @@ Memory is decided by the transfers in progress, not by the connections. These ar
 |---|---|
 | An upload of a large file | up to about 65 MiB |
 | An upload of a file smaller than a part (8 MiB) | a few times the file |
-| A download | about 6 MiB, and about 10 MiB with a client that reads far out of order |
+| A download | about 6 MiB, and about 10 MiB with a client that reads far out of order. Plan with 10: the client decides which it is |
 | A connection that does nothing | 0.2 MiB |
 | The process itself | about 20 MiB |
 
@@ -87,7 +87,7 @@ Memory is decided by the transfers in progress, not by the connections. These ar
 3. **Set a memory limit on the process and `GOMEMLIMIT` somewhat below it**, so that the Go runtime collects garbage before the process is killed. With many small files or short connections, also raise `GOGC` (to 400, for example): a gateway with a small heap otherwise spends a third of its processor time collecting.
 4. **Leave `MaxOpenFiles` at 32** unless your clients need more. It is what bounds the memory one connection can hold.
 
-Budget downloads apart from uploads: `MaxUploads` does not limit them, and there is no limit on the downloads of the whole server. A connection can have up to `MaxOpenFiles` files open for reading at 6 to 10 MiB each, so what bounds downloads is the connections times that, and the limits on open files of the tenants. Where downloads are many, it is the tenants' `MaxOpenFiles` that keeps them within the instance.
+Budget downloads apart from uploads: `MaxUploads` does not limit them, and there is no limit on the downloads of the whole server. A connection can have up to `MaxOpenFiles` files open for reading at up to about 10 MiB each, so what bounds downloads is the connections times that, and the limits on open files of the tenants. Where downloads are many, it is the tenants' `MaxOpenFiles` that keeps them within the instance.
 
 Files larger than about 78 GiB need larger parts. Let them grow with the file, so that small uploads do not pay for it:
 
