@@ -13,6 +13,7 @@ sssftp is a library. A service operator embeds it in their own server binary and
 | [authentication.md](authentication.md) | SSH authentication, the authenticator interfaces, how S3 credentials reach the gateway |
 | [filesystem.md](filesystem.md) | Path namespace, mapping of SFTP operations to S3, reads |
 | [upload.md](upload.md) | Writes: in-memory reordering and streaming multipart upload |
+| [observability.md](observability.md) | Logs, audit events, metrics and traces |
 | [testing.md](testing.md) | Local verification and integration tests |
 
 Decisions and their reasons are recorded in [../ADR/](../ADR/).
@@ -26,8 +27,12 @@ Included:
 - List, stat, read, write, remove, mkdir, rmdir, rename of files
 - Reference server with a static user file and with S3 access key login
 
+Added since:
+
+- Authentication rate limit, connection limits, idle timeout, graceful shutdown
+- PROXY protocol in the reference server
+- Metrics and traces with OpenTelemetry
+
 Designed for but not implemented yet:
 
 - LOGICAL-style path mappings (chroot, virtual directories)
-- Audit event delivery beyond logging
-- Metrics and traces

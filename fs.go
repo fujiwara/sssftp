@@ -38,6 +38,9 @@ type handler struct {
 	// conn, if set, is told which files and directories are open, for
 	// Shutdown.
 	conn *connState
+	// observer is told of each operation. user is the user it is told.
+	observer Observer
+	user     string
 
 	// uploads are the files being written on this connection. Their
 	// objects do not exist in S3 until they are closed, but clients stat a
@@ -93,6 +96,14 @@ var (
 
 func (h *handler) handlers() sftp.Handlers {
 	return sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h}
+}
+
+// observe tells the observer that an operation begins. It returns the
+// context to make the operation's S3 calls with, and the function to call
+// once with its outcome.
+func (h *handler) observe(ctx context.Context, name, path, target string) (context.Context, func(err error, bytes int64)) {
+	ctx, end := h.observer.OperationStarted(ctx, &Operation{Name: name, User: h.user, Path: path, Target: target})
+	return ctx, func(err error, bytes int64) { end(OperationResult{Err: err, Bytes: bytes}) }
 }
 
 func unsupported(what string) error {
@@ -165,11 +176,23 @@ func (h *handler) stat(ctx context.Context, loc location) (*fileInfo, error) {
 func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	h.logRequest(req)
 	defer h.act.begin()()
+	// The operation lasts until the file is closed, so its context is the
+	// connection's, not the request's.
+	ctx, end := h.observe(h.ctx, OpRead, req.Filepath, "")
+	r, err := h.openRead(ctx, req, end)
+	if err != nil {
+		end(err, 0)
+		return nil, err
+	}
+	return r, nil
+}
+
+func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(error, int64)) (*reader, error) {
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
 	}
-	head, err := h.client.HeadObject(h.ctx, &s3.HeadObjectInput{Bucket: &loc.Bucket, Key: &loc.Key})
+	head, err := h.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &loc.Bucket, Key: &loc.Key})
 	if err != nil {
 		return nil, sftpError(err)
 	}
@@ -177,8 +200,9 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := newReader(h.ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64) {
+	r := newReader(ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64, err error) {
 		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n})
+		end(err, n)
 		closed()
 	})
 	r.act = h.act
@@ -192,6 +216,16 @@ func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 	h.logRequest(req)
 	defer h.act.begin()()
+	ctx, end := h.observe(h.ctx, OpWrite, req.Filepath, "")
+	u, err := h.openWrite(ctx, req, end)
+	if err != nil {
+		end(err, 0)
+		return nil, err
+	}
+	return u, nil
+}
+
+func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(error, int64)) (*uploader, error) {
 	loc, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return nil, err
@@ -199,7 +233,7 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 	if req.Pflags().Append {
 		return nil, unsupported("append")
 	}
-	dir, err := h.isDir(h.ctx, loc)
+	dir, err := h.isDir(ctx, loc)
 	if err != nil {
 		return nil, sftpError(err)
 	}
@@ -211,9 +245,10 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 	if err != nil {
 		return nil, err
 	}
-	u = newUploader(h.ctx, h.client, loc.Bucket, loc.Key, h.uploadCfg, func(n int64, err error) {
+	u = newUploader(ctx, h.client, loc.Bucket, loc.Key, h.uploadCfg, func(n int64, err error) {
 		h.removeUpload(loc, u)
 		h.emit(&Event{Type: EventWrite, Path: loc.String(), Bytes: n, Err: err})
+		end(err, n)
 		// Last: this may close the connection of a server shutting down.
 		closed()
 	})
@@ -226,26 +261,32 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 func (h *handler) Filecmd(req *sftp.Request) error {
 	h.logRequest(req)
 	defer h.act.begin()()
-	ctx := req.Context()
+	var name string
+	var do func(ctx context.Context) error
 	switch req.Method {
 	case "Setstat":
 		// Permissions, ownership and times cannot be stored. Clients often
 		// set them after an upload, so the request is accepted and ignored.
-		return nil
+		name, do = OpSetstat, func(context.Context) error { return nil }
 	case "Rename":
-		return h.rename(ctx, req, false)
+		name, do = OpRename, func(ctx context.Context) error { return h.rename(ctx, req, false) }
 	case "Remove":
-		return h.remove(ctx, req)
+		name, do = OpRemove, func(ctx context.Context) error { return h.remove(ctx, req) }
 	case "Mkdir":
-		return h.mkdir(ctx, req)
+		name, do = OpMkdir, func(ctx context.Context) error { return h.mkdir(ctx, req) }
 	case "Rmdir":
-		return h.rmdir(ctx, req)
+		name, do = OpRmdir, func(ctx context.Context) error { return h.rmdir(ctx, req) }
 	case "Link":
 		return unsupported("hard link")
 	case "Symlink":
 		return unsupported("symbolic link")
+	default:
+		return unsupported(req.Method)
 	}
-	return unsupported(req.Method)
+	ctx, end := h.observe(req.Context(), name, req.Filepath, req.Target)
+	err := do(ctx)
+	end(err, 0)
+	return err
 }
 
 // StatVFS implements sftp.StatVFSFileCmder. A bucket has no size or free
@@ -262,7 +303,10 @@ func (h *handler) StatVFS(req *sftp.Request) (*sftp.StatVFS, error) {
 func (h *handler) PosixRename(req *sftp.Request) error {
 	h.logRequest(req)
 	defer h.act.begin()()
-	return h.rename(req.Context(), req, true)
+	ctx, end := h.observe(req.Context(), OpRename, req.Filepath, req.Target)
+	err := h.rename(ctx, req, true)
+	end(err, 0)
+	return err
 }
 
 func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool) (err error) {
@@ -408,36 +452,60 @@ func (h *handler) rmdir(ctx context.Context, req *sftp.Request) (err error) {
 func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 	h.logRequest(req)
 	defer h.act.begin()()
+	switch req.Method {
+	case "List":
+		// The operation lasts until the directory is closed.
+		ctx, end := h.observe(h.ctx, OpList, req.Filepath, "")
+		l, err := h.openList(ctx, req, func() { end(nil, 0) })
+		if err != nil {
+			end(err, 0)
+			return nil, err
+		}
+		return l, nil
+	case "Stat":
+		ctx, end := h.observe(req.Context(), OpStat, req.Filepath, "")
+		l, err := h.statLister(ctx, req)
+		end(err, 0)
+		return l, err
+	}
+	return nil, unsupported(req.Method)
+}
+
+func (h *handler) statLister(ctx context.Context, req *sftp.Request) (sftp.ListerAt, error) {
 	loc, err := h.resolver.Resolve(req.Filepath)
 	if err != nil {
 		return nil, err
 	}
-	switch req.Method {
-	case "List":
-		if loc.isRoot() {
-			buckets, err := h.listBuckets(h.ctx)
-			if err != nil {
-				return nil, err
-			}
-			return h.openLister(buckets)
-		}
-		l := &objectLister{ctx: h.ctx, client: h.client, loc: loc}
-		// Load the first page now, to report a missing directory on open.
-		if err := l.fetch(); err != nil {
-			return nil, sftpError(err)
-		}
-		if len(l.entries) == 0 && l.done && !loc.isBucket() && !l.sawMarker {
-			return nil, sftp.ErrSSHFxNoSuchFile
-		}
-		return h.openLister(l)
-	case "Stat":
-		info, err := h.stat(req.Context(), loc)
+	info, err := h.stat(ctx, loc)
+	if err != nil {
+		return nil, err
+	}
+	return staticLister{info}, nil
+}
+
+// openList opens a directory for listing. closed is called when the client
+// closes it.
+func (h *handler) openList(ctx context.Context, req *sftp.Request, closed func()) (sftp.ListerAt, error) {
+	loc, err := h.resolver.Resolve(req.Filepath)
+	if err != nil {
+		return nil, err
+	}
+	if loc.isRoot() {
+		buckets, err := h.listBuckets(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return staticLister{info}, nil
+		return h.openLister(buckets, closed)
 	}
-	return nil, unsupported(req.Method)
+	l := &objectLister{ctx: ctx, client: h.client, loc: loc}
+	// Load the first page now, to report a missing directory on open.
+	if err := l.fetch(); err != nil {
+		return nil, sftpError(err)
+	}
+	if len(l.entries) == 0 && l.done && !loc.isBucket() && !l.sawMarker {
+		return nil, sftp.ErrSSHFxNoSuchFile
+	}
+	return h.openLister(l, closed)
 }
 
 func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
@@ -458,13 +526,17 @@ func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
 	}
 }
 
-// openLister returns l as an open directory handle.
-func (h *handler) openLister(l sftp.ListerAt) (sftp.ListerAt, error) {
+// openLister returns l as an open directory handle. onClose is called when
+// the client closes it.
+func (h *handler) openLister(l sftp.ListerAt, onClose func()) (sftp.ListerAt, error) {
 	closed, err := h.conn.fileOpened()
 	if err != nil {
 		return nil, err
 	}
-	return trackedLister{l, h.act, closed}, nil
+	return trackedLister{l, h.act, func() {
+		onClose()
+		closed()
+	}}, nil
 }
 
 // trackedLister tells act when a page of a listing is being served, and

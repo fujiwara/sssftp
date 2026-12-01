@@ -115,6 +115,6 @@ func (a *AccessKeyAuthenticator) AuthenticatePassword(ctx context.Context, req *
 
 // VerifyByListBuckets verifies the credentials of sess by calling ListBuckets.
 func VerifyByListBuckets(ctx context.Context, sess *Session) error {
-	_, err := newS3Client(sess).ListBuckets(ctx, &s3.ListBucketsInput{MaxBuckets: aws.Int32(1)})
+	_, err := newS3Client(sess, nil).ListBuckets(ctx, &s3.ListBucketsInput{MaxBuckets: aws.Int32(1)})
 	return err
 }
