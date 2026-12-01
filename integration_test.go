@@ -1068,6 +1068,121 @@ func TestHandshakeTimeoutOfAuthenticator(t *testing.T) {
 	})
 }
 
+// slowAddrListener hands out connections whose RemoteAddr does not return
+// until the connection is closed, as that of a listener waiting for a PROXY
+// protocol header from a peer that sends nothing.
+type slowAddrListener struct {
+	net.Listener
+}
+
+func (l slowAddrListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &slowAddrConn{Conn: conn, closed: make(chan struct{})}, nil
+}
+
+type slowAddrConn struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *slowAddrConn) RemoteAddr() net.Addr {
+	<-c.closed
+	return c.Conn.RemoteAddr()
+}
+
+func (c *slowAddrConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// A connection is counted, and under the handshake timeout and Shutdown,
+// before anything is asked of it, its address included.
+func TestConnectionIsGuardedBeforeItsAddressIsRead(t *testing.T) {
+	start := func(t *testing.T, configure func(*sssftp.Server)) (*sssftp.Server, string, chan error) {
+		srv := &sssftp.Server{
+			HostKeys:              []ssh.Signer{newSigner(t)},
+			PasswordAuthenticator: &sssftp.AccessKeyAuthenticator{},
+		}
+		configure(srv)
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		served := make(chan error, 1)
+		ctx, stop := context.WithCancel(context.Background())
+		go func() { served <- srv.Serve(ctx, slowAddrListener{l}) }()
+		t.Cleanup(stop)
+		return srv, l.Addr().String(), served
+	}
+	// closedByServer reports whether the server closes conn within d.
+	closedByServer := func(conn net.Conn, d time.Duration) bool {
+		conn.SetReadDeadline(time.Now().Add(d))
+		_, err := io.Copy(io.Discard, conn)
+		return err == nil
+	}
+
+	t.Run("handshake timeout", func(t *testing.T) {
+		_, addr, _ := start(t, func(srv *sssftp.Server) { srv.HandshakeTimeout = 300 * time.Millisecond })
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if !closedByServer(conn, 10*time.Second) {
+			t.Error("a connection whose address is not known yet was not closed by the handshake timeout")
+		}
+	})
+
+	t.Run("connection limit", func(t *testing.T) {
+		_, addr, _ := start(t, func(srv *sssftp.Server) { srv.MaxConnections = 1 })
+		first, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Close()
+		// The first connection holds the only slot while its address is
+		// waited for, so the second is refused.
+		eventually(t, "refusal of a second connection", func() error {
+			second, err := net.Dial("tcp", addr)
+			if err != nil {
+				return err
+			}
+			defer second.Close()
+			if !closedByServer(second, 200*time.Millisecond) {
+				return errors.New("the second connection was not closed")
+			}
+			return nil
+		})
+	})
+
+	t.Run("shutdown", func(t *testing.T) {
+		srv, addr, served := start(t, func(*sssftp.Server) {})
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		time.Sleep(200 * time.Millisecond) // let the server accept it
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		select {
+		case err := <-served:
+			if !errors.Is(err, sssftp.ErrServerClosed) {
+				t.Errorf("Serve returned %v, want ErrServerClosed", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Serve did not return while a connection's address was waited for")
+		}
+	})
+}
+
 func TestHandshakeTimeout(t *testing.T) {
 	env := setup(t, func(srv *sssftp.Server) {
 		srv.HandshakeTimeout = 300 * time.Millisecond

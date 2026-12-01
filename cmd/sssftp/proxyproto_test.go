@@ -148,7 +148,7 @@ func login(t *testing.T, addr, header string, hostKey ssh.PublicKey, userKey ssh
 			t.Fatal(err)
 		}
 	}
-	conn, _, _, err := ssh.NewClientConn(nc, addr, &ssh.ClientConfig{
+	conn, chans, globalReqs, err := ssh.NewClientConn(nc, addr, &ssh.ClientConfig{
 		User:            "alice",
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(userKey)},
 		HostKeyCallback: ssh.FixedHostKey(hostKey),
@@ -156,7 +156,21 @@ func login(t *testing.T, addr, header string, hostKey ssh.PublicKey, userKey ssh
 	if err != nil {
 		return err
 	}
-	conn.Close()
+	defer conn.Close()
+	go ssh.DiscardRequests(globalReqs)
+	go func() {
+		for newChan := range chans {
+			newChan.Reject(ssh.Prohibited, "no channels to the client")
+		}
+	}()
+	// The server accepts a channel only after it has emitted the login
+	// event, which the caller is about to look at.
+	ch, reqs, err := conn.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatalf("session channel after login: %v", err)
+	}
+	go ssh.DiscardRequests(reqs)
+	ch.Close()
 	return nil
 }
 
