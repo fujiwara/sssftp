@@ -19,9 +19,12 @@ A scenario was added to the client compatibility run that renames files through 
 
 Do not add waiting. Keep the scenario as a regression test, and correct the documents that described the failure.
 
+Refuse a rename or a removal of a file that the same connection has open for writing, and a rename onto one. Until then the outcome depended on what was there before the upload: for a new file a rename failed, but a removal reported success and the close stored the file all the same; for a file replacing another, both acted on the old object.
+
 ## Consequences
 
 - No new code, and nothing that can block the single worker of a session.
 - The behavior depends on the SFTP library handling non-transfer requests in order. An update that changed this would be caught by the scenario.
-- Renaming or removing a file that is still open for writing on the same connection fails, as before. Supporting it would mean applying the rename when the file is closed, which was not needed by any client tested.
+- Renaming or removing a file that is still open for writing on the same connection is refused with a message that says why. Supporting it would mean applying the rename when the file is closed, which was not needed by any client tested.
+- Another connection is not refused: it sees the state before the upload, as it does for everything else.
 - Two sessions on one connection are independent queues. A rename in one session of a file being closed in another can still fail. No client tested works this way.

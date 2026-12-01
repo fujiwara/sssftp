@@ -52,8 +52,9 @@ the object does not exist at all until the close. The compatibility run
 waits for the object after each write through sshfs, before it looks for
 it in the backend.
 
-What does fail, with any client, is renaming or removing a file that the
-same connection still has open for writing: its object does not exist yet.
+What is refused, with any client, is renaming or removing a file that the
+same connection still has open for writing: until the close, its object
+does not exist, or is still the one about to be replaced.
 
 ## Old clients
 
