@@ -462,11 +462,9 @@ func TestFiles(t *testing.T) {
 
 	t.Run("names that need escaping", func(t *testing.T) {
 		data := []byte("escaped")
-		src := env.path("日本語 file&#?%.txt")
+		src := env.path("日本語 file+&#?%.txt")
 		dst := env.path("renamed 日本語+&#?%.txt")
 		putFile(t, c, src, data)
-		// The source name has no "+": versitygw 1.5.0 reads "+" in a copy
-		// source as a space even when it is sent as "%2B".
 		if err := c.Rename(src, dst); err != nil {
 			t.Fatal(err)
 		}

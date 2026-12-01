@@ -46,4 +46,3 @@ Each test creates its own bucket and removes it afterwards.
 ## Known differences of versitygw
 
 - The data directory must be given as an absolute path.
-- versitygw 1.5.0 reads `+` in the key of a CopyObject source as a space, even when it is sent as `%2B`. Renaming a file whose name contains `+` fails there. The integration tests avoid `+` in rename sources.

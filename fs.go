@@ -219,10 +219,14 @@ func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool)
 
 // copySource returns loc in the form CopyObject expects: the bucket and key
 // with each path segment URL-encoded.
+//
+// The receiver decodes "+" as a space, so "+" must be sent as "%2B".
+// url.PathEscape leaves "+" as is; url.QueryEscape encodes it, and encodes a
+// space as "+", which is turned into "%20" here.
 func copySource(loc location) string {
 	segments := strings.Split(loc.Key, "/")
 	for i, seg := range segments {
-		segments[i] = url.PathEscape(seg)
+		segments[i] = strings.ReplaceAll(url.QueryEscape(seg), "+", "%20")
 	}
 	return loc.Bucket + "/" + strings.Join(segments, "/")
 }
