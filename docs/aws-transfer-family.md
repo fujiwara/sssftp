@@ -9,7 +9,7 @@ It compares with what AWS documents in [Transferring files over a server endpoin
 | Topic | Both |
 |---|---|
 | Protocol | SFTP version 3 |
-| SCP | The SCP protocol is not served. OpenSSH `scp` 9.0 or later works, since it uses SFTP |
+| SCP | The SCP protocol is not served. OpenSSH `scp` 9.0 or later works, since it uses SFTP. AWS needs a setting of the server for it, see below |
 | Paths | `/<bucket>/<key>` |
 | SFTP sessions on one connection | 10 |
 | Idle connections | Closed after 30 minutes. The reference server of sssftp closes them after 10 by default |
@@ -41,7 +41,7 @@ It compares with what AWS documents in [Transferring files over a server endpoin
 | Any | Turn off the use of several connections for one transfer: large uploads can fail in unpredictable ways, leave multipart uploads behind, and corrupt data silently | An upload must come over one connection, in one piece. A part of a file that is written from somewhere other than its beginning is refused with an error, and what is stored is never a mixture. Downloads over several connections work (tried with `lftp pget` and with rclone's multi-thread downloads) |
 | WinSCP | Turn off "Enable transfer resume/transfer to temporary filename" | Recommended here too. It works when left on, at the price of a copy on the storage service for every file, and fails for files above 5 GiB. See [clients.md](clients.md) |
 | WinSCP | Turn off "Set permissions" and "Preserve timestamp", or set `SetStatOption` | Not needed. The requests are accepted and ignored, so the times and permissions are not kept either |
-| OpenSSH `scp` | Version 9.0 or later | The same |
+| OpenSSH `scp` | Version 9.0 or later, and a server set to use S3 optimized directory access | Version 9.0 or later. Nothing has to be set on the server |
 | Perl `Net::SFTP::Foreign` before 1.92.02 | `queue_size => 1` | Version 1.93 works with its default queue size. Earlier versions were not tried |
 | LFTP | Large downloads can fail because of packets out of order | Not seen: downloads and uploads of 300 MiB work |
 
