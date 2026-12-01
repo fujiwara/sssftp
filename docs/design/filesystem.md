@@ -55,7 +55,7 @@ S3 has no directories. sssftp presents them as follows.
 - Not atomic. If the delete fails after the copy, both objects exist.
 - Plain SFTP rename fails when the destination exists. `posix-rename@openssh.com` overwrites it. See [ADR 0012](../ADR/0012-rename-onto-existing-file.md).
 - The source and destination can be in different buckets.
-- Objects larger than 5 GiB cannot be copied with a single CopyObject. Renaming them returns an error for now.
+- Objects larger than 5 GiB cannot be copied with a single CopyObject. Renaming them returns an error. The clients that run into this are the ones that upload to a temporary name and rename, and they can be told not to ([clients.md](../clients.md#winscp-and-rclone-turn-off-uploads-to-a-temporary-name)).
 - Directory rename would have to copy and delete every object under the prefix, with time proportional to the object count and a half-moved result on failure. It is rejected instead.
 
 ### Setstat

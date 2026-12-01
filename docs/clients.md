@@ -26,8 +26,55 @@ on both.
 | WinSCP | PuTTY's SSH, its own SFTP | password |
 
 All of them pass every scenario they have the commands for, with their
-default settings. `scp` only copies, and curl has no recursive upload.
+default settings. WinSCP and rclone work better with one setting changed
+([below](#winscp-and-rclone-turn-off-uploads-to-a-temporary-name)). `scp` only copies, and curl has no recursive upload.
 sshfs passes with one thing to know, [below](#sshfs-a-file-is-stored-after-the-program-that-wrote-it-returns).
+
+## WinSCP and rclone: turn off uploads to a temporary name
+
+Both clients upload a file to a temporary name and rename it when it is
+complete: WinSCP for files larger than 100 KB (`<name>.filepart`), rclone
+for every file (`<name>.<random>.partial`). On a filesystem a rename costs
+nothing. Here the files are objects, and a rename is a server-side copy
+followed by a delete:
+
+- every such upload is stored twice for a moment and costs a copy,
+- the copy takes time in proportion to the size of the file, after the
+  upload itself, and
+- a file larger than 5 GiB cannot be renamed at all, so its upload fails
+  at the very end.
+
+The temporary name buys less here than on a filesystem. Its main purpose
+is that nobody sees a half-written file, and the gateway already stores a
+file only when it is closed: an upload that is cut off by a lost
+connection leaves nothing behind and the previous file as it was.
+
+One protection is given up with it. The gateway cannot tell a file that
+the client closed because it was complete from one that the client closed
+because it gave up, for example when it could not read the rest of the
+local file or the user canceled the transfer. Either way the close stores
+what was received. Under a temporary name that is a leftover to delete.
+Under the final name it replaces the previous file with an incomplete
+one, even if the client then removes it. Where an existing file must
+never be lost to a failed upload, keep the temporary name for files up to
+5 GiB, or upload under a name of your own and rename.
+
+Turn it off:
+
+| Client | Setting |
+|---|---|
+| WinSCP | Preferences > Transfer > Endurance > "Enable transfer resume/transfer to temporary filename for": **Disable**. In a script, `put -resumesupport=off` |
+| rclone | `--inplace`, or `RCLONE_INPLACE=true` |
+
+With the setting, each client writes the file under its final name and
+sends no rename, at the price described above. The compatibility run has both clients with and without
+it (`winscp-direct`, `rclone-inplace`).
+
+AWS Transfer Family gives the same advice for WinSCP with Amazon S3
+storage, for the same reasons.
+
+With rclone, the S3 backend is the better choice where the user has S3
+credentials: it speaks to the storage directly.
 
 ## sshfs: a file is stored after the program that wrote it returns
 
@@ -82,8 +129,9 @@ does.
 
 - **Uploading to a temporary name.** rclone uploads every file to a
   temporary name and renames it, and WinSCP does so for a large file
-  (`<name>.filepart`). The rename is a server-side copy and a delete in
-  S3, so such an upload costs a copy of the object.
+  (`<name>.filepart`). That works, at the cost of a copy, up to 5 GiB.
+  It is better turned off
+  ([above](#winscp-and-rclone-turn-off-uploads-to-a-temporary-name)).
 - **Setting times and permissions after an upload.** OpenSSH, lftp, rclone
   and WinSCP send `setstat` after writing a file. The gateway accepts and
   ignores it.
@@ -105,5 +153,7 @@ These are limits of the gateway, not of a client. See the
 
 - Resuming or appending to an upload (`reput` in OpenSSH, `put -c` in
   lftp, `-C -` in curl, WinSCP's resume of an interrupted transfer).
+- Renaming a file larger than 5 GiB, which is also what an upload to a
+  temporary name ends with.
 - Renaming a directory.
 - Symbolic links.
