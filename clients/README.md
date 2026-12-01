@@ -34,8 +34,8 @@ requests it sent.
 - `lib/` — the verbs of clients that need more than one command line: a
   batch or script file, or a library.
 - `bin/` — checks and preparations that go to the backend directly
-  (`same-object`, `no-object`, `count-objects`, `put-object`,
-  `seed-objects`), so they rest neither on the client under test nor on
+  (`same-object`, `no-object`, `count-objects`, `wait-object`,
+  `put-object`, `seed-objects`), so they rest neither on the client under test nor on
   the gateway.
 - `expected.tsv` — every scenario expected to fail (client, scenario),
   with a category and the reason. A run fails on an unlisted failure and

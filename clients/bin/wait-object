@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# wait-object KEY: waits, for up to 60 seconds, until the backend holds an
+# object for KEY. For a client that returns before its upload is complete.
+set -euo pipefail
+for _ in $(seq 1 300); do
+    [ "$(s3curl "$1" -I -o /dev/null -w '%{http_code}')" != 200 ] || exit 0
+    sleep 0.2
+done
+echo "$1: no object after 60 seconds" >&2
+exit 1

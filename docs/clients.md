@@ -26,6 +26,25 @@ The run's backend is versitygw.
 
 All of them pass every scenario they have the commands for, with their
 default settings. `scp` only copies, and curl has no recursive upload.
+sshfs passes with one thing to know, [below](#sshfs-a-file-is-stored-after-the-program-that-wrote-it-returns).
+
+## sshfs: a file is stored after the program that wrote it returns
+
+With every other client, an upload is complete when the client reports
+success. Through an sshfs mount it is not: FUSE closes a file in the
+background, so `cp` returns once the data has been sent, and the SFTP
+close that completes the upload in S3 happens afterwards.
+
+- The object appears in S3 a moment after the program returns: for a
+  large file, the time S3 takes to complete the multipart upload.
+- A failure at that point is not reported to the program that wrote the
+  file.
+- An operation on the file right after writing it, such as a rename, can
+  reach the gateway before the upload is complete and fail.
+
+This is how sshfs works with any server. It matters more here because
+the object does not exist at all until the close. The compatibility run
+waits for the object after each write through sshfs.
 
 ## What clients do that the gateway had to allow for
 

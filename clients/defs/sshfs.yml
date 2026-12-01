@@ -1,6 +1,10 @@
 # sshfs: the bucket mounted as a filesystem through FUSE, so the requests
 # are what the kernel and coreutils make of file operations. From the
 # system's package. Public key login.
+#
+# FUSE closes a file in the background: cp returns when the data has been
+# sent, before the SFTP close that completes the upload. The verbs that
+# write therefore wait until the backend holds the objects.
 name: sshfs
 setup: |
   mkdir -p "$STATE_DIR/mnt"
@@ -11,11 +15,11 @@ teardown: fusermount3 -u "$STATE_DIR/mnt"
 env:
   MNT: ${STATE_DIR}/mnt
 verbs:
-  put:      mkdir -p "$(dirname "$MNT/$KEY")" && cp "$FILE" "$MNT/$KEY"
+  put:      mkdir -p "$(dirname "$MNT/$KEY")" && cp "$FILE" "$MNT/$KEY" && wait-object "$KEY"
   get:      cp "$MNT/$KEY" "$OUT"
   list:     ls -1 "$MNT/$PREFIX"
   delete:   rm "$MNT/$KEY"
   rename:   mv "$MNT/$SRC" "$MNT/$DST"
   mkdir:    mkdir "$MNT/$PREFIX"
   rmdir:    rmdir "$MNT/$PREFIX"
-  put_tree: cp -r "$DIR" "$MNT/$PREFIX"
+  put_tree: cp -r "$DIR" "$MNT/$PREFIX" && (cd "$DIR" && find . -type f | sed 's|^\./||' | while read -r f; do wait-object "$PREFIX/$f"; done)
