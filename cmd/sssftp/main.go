@@ -184,6 +184,9 @@ func run(ctx context.Context, args []string) error {
 	if o.maxOpenFiles == 0 {
 		srv.MaxOpenFiles = -1
 	}
+	if o.idleTimeout == 0 {
+		srv.IdleTimeout = -1
+	}
 	if o.accessKeyLogin {
 		srv.PasswordAuthenticator = &sssftp.AccessKeyAuthenticator{
 			Endpoint:     o.endpoint,

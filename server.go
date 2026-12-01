@@ -62,8 +62,9 @@ type Server struct {
 	MaxUploads int
 	// IdleTimeout closes a connection on which no SFTP request has been
 	// served for this long. A request that is still being served, such
-	// as the close that completes a large upload, is not idleness. Zero
-	// means connections are never closed for being idle.
+	// as the close that completes a large upload, is not idleness. If
+	// zero, DefaultIdleTimeout is used; a negative value means
+	// connections are never closed for being idle.
 	IdleTimeout time.Duration
 	// HandshakeTimeout is how long a connection may take to complete the
 	// SSH handshake, authentication included. If zero,
@@ -652,9 +653,9 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 			}
 		}()
 	}
-	if s.IdleTimeout > 0 {
+	if timeout := s.idleTimeout(); timeout > 0 {
 		h.act = newActivity()
-		go s.closeWhenIdle(ctx, logger.With("user", user), nc, h.act)
+		go closeWhenIdle(ctx, logger.With("user", user), nc, h.act, timeout)
 	}
 
 	go ssh.DiscardRequests(reqs)
@@ -691,20 +692,31 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	}
 }
 
-// closeWhenIdle closes nc once nothing has been served on it for
-// IdleTimeout. It returns when ctx, the context of the connection, is done.
-func (s *Server) closeWhenIdle(ctx context.Context, logger *slog.Logger, nc net.Conn, act *activity) {
+// idleTimeout is the idle timeout in effect: zero if there is none.
+func (s *Server) idleTimeout() time.Duration {
+	switch {
+	case s.IdleTimeout == 0:
+		return DefaultIdleTimeout
+	case s.IdleTimeout < 0:
+		return 0
+	}
+	return s.IdleTimeout
+}
+
+// closeWhenIdle closes nc once nothing has been served on it for timeout.
+// It returns when ctx, the context of the connection, is done.
+func closeWhenIdle(ctx context.Context, logger *slog.Logger, nc net.Conn, act *activity, timeout time.Duration) {
 	// Checked a few times per timeout, so a connection is closed at most
 	// a quarter of the timeout late.
-	ticker := time.NewTicker(max(s.IdleTimeout/4, time.Millisecond))
+	ticker := time.NewTicker(max(timeout/4, time.Millisecond))
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if act.idleFor() >= s.IdleTimeout {
-				logger.InfoContext(ctx, "closing an idle connection", "idle_timeout", s.IdleTimeout.String())
+			if act.idleFor() >= timeout {
+				logger.InfoContext(ctx, "closing an idle connection", "idle_timeout", timeout.String())
 				nc.Close()
 				return
 			}

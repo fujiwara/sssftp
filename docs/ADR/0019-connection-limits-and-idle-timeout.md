@@ -1,6 +1,6 @@
 # 0019: Connection limits and what an idle connection is
 
-- Status: Accepted
+- Status: Superseded by 0033 in the default of the idle timeout; the rest stands
 - Date: 2026-12-01
 
 ## Context

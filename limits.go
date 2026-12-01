@@ -9,6 +9,10 @@ import (
 // may have open at once.
 const DefaultMaxOpenFiles = 32
 
+// DefaultIdleTimeout is how long a connection may go without an SFTP
+// request, if Server.IdleTimeout is zero.
+const DefaultIdleTimeout = 30 * time.Minute
+
 // DefaultHandshakeTimeout is how long a connection may take to complete the
 // SSH handshake, authentication included.
 const DefaultHandshakeTimeout = 2 * time.Minute
