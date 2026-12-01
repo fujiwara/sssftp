@@ -28,6 +28,13 @@ Peak memory is the peak resident set size of the gateway process, which is
 started anew for each row. Per connection is that peak less the 17 MiB of
 an idle gateway, divided by the connections.
 
+Connections that are logged in, have an SFTP session, and do nothing:
+
+| Idle connections | Peak memory of the gateway | Per connection |
+|---|---|---|
+| 100 | 36 MiB | 194 KiB |
+| 1000 | 147 MiB | 133 KiB |
+
 The figures move from run to run. Over three runs the single large upload
 peaked between 52 and 63 MiB per connection, and the other rows stayed
 within a few MiB of these.
@@ -49,12 +56,21 @@ that can run at once.
 
 **A download costs about 20 MiB**, and 26 MiB for the single fast one. Of that, the gateway's own buffer for the file is 9 MiB.
 
+**A connection that does nothing costs 130 to 200 KiB.** That is the
+buffers of SSH, the workers of the SFTP session, and the S3 client of the
+connection. It is two orders of magnitude below a transfer, so what
+decides the memory is how many transfers run at once, not how many
+clients are connected. It still adds up, to about 150 MiB for a thousand,
+which is what the idle timeout is for.
+
 **Without a limit on connections, memory has no limit.** A hundred uploads
 at once took 2.1 GiB. `MaxConnections` is what bounds it
 ([design/security.md](design/security.md#limits)): the memory to give an
 instance is about 20 MiB plus 65 MiB for every connection allowed, if each
 uploads one file at a time. A connection may open several files, and each
-upload counts.
+upload counts. `MaxConnections` limits connections, not transfers: there
+is no setting that lets many clients stay connected while only some
+transfer at once.
 
 **Throughput on this machine is about 500 MiB/s for uploads and 800 MiB/s
 for downloads** with ten or more connections, and 150 and 186 MiB/s on a

@@ -1,8 +1,8 @@
 // Command load runs many SFTP transfers at once against a gateway and
 // reports how long they took. See bench/README.md.
 //
-// Each connection uploads one file of the given size, or downloads the one
-// an earlier upload left. The data is pseudo-random and made on the fly,
+// Each connection uploads one file of the given size, downloads the one an
+// earlier upload left, or just stays connected. The data is pseudo-random and made on the fly,
 // so the load program itself needs little memory and no disk.
 package main
 
@@ -46,10 +46,11 @@ func run() error {
 		dir      = flag.String("dir", "", "remote directory for the files, such as /bucket/load")
 		conns    = flag.Int("connections", 1, "connections, each transferring one file")
 		size     = flag.Int64("size", 64<<20, "size of each file in bytes")
-		mode     = flag.String("mode", "upload", "upload or download")
+		mode     = flag.String("mode", "upload", "upload, download, or idle: connect, start an SFTP session, and do nothing")
+		hold     = flag.Duration("hold", 5*time.Second, "how long the connections are kept in idle mode")
 	)
 	flag.Parse()
-	if *mode != "upload" && *mode != "download" {
+	if *mode != "upload" && *mode != "download" && *mode != "idle" {
 		return fmt.Errorf("invalid -mode %q", *mode)
 	}
 	keyLine, err := os.ReadFile(*hostKey)
@@ -82,6 +83,18 @@ func run() error {
 		}
 		defer c.Close()
 		clients[i] = c
+	}
+
+	if *mode == "idle" {
+		// One request each, so that every session is fully set up, and
+		// then nothing.
+		for i, c := range clients {
+			if _, err := c.Getwd(); err != nil {
+				return fmt.Errorf("connection %d: %w", i, err)
+			}
+		}
+		time.Sleep(*hold)
+		return json.NewEncoder(os.Stdout).Encode(result{Mode: *mode, Connections: *conns, Seconds: hold.Seconds()})
 	}
 
 	start := time.Now()

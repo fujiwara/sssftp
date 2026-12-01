@@ -6,17 +6,22 @@ gateway uses. What a run showed is in
 [docs/load-test.md](../docs/load-test.md).
 
 ```console
-$ ./bench/run.sh                                        # the default cases
-$ CASES="10:64 100:8" ./bench/run.sh                    # connections:MiB per file
-$ GATEWAY_FLAGS="-max-connections 20" ./bench/run.sh    # extra flags for the gateway
+$ ./bench/run.sh                         # the default cases
+$ CASES="10:64 100:8" ./bench/run.sh     # connections:MiB per file
+$ IDLE_CASES="5000" ./bench/run.sh       # connections that log in and do nothing
+$ GATEWAY_FLAGS="-idle-timeout 0" ./bench/run.sh    # extra flags for the gateway
 ```
+
+A flag that limits connections, such as `-max-connections`, needs cases
+that stay within it: a case that asks for more fails.
 
 It needs mise (for versitygw and jq) and Go, and disk space for the largest case (connections ×
 file size, 1.6 GiB by default). The report is `bench/work/report.md`.
 
 ## What a run does
 
-For each case it does two phases, upload and download, each against a
+First it measures connections that are logged in and do nothing. Then,
+for each case, it does two phases, upload and download, each against a
 gateway started for that phase:
 
 1. `bench/load` opens the connections, logging in with the access key of

@@ -11,6 +11,8 @@ PORT=${PORT:-7522}
 BACKEND_PORT=${BACKEND_PORT:-7570}
 # connections:size of each file in MiB. Each case stores connections x size.
 CASES=${CASES:-"1:1024 10:128 50:32 100:16"}
+# connections that log in and then do nothing, per case
+IDLE_CASES=${IDLE_CASES:-"100 1000"}
 # extra flags for the gateway, such as "-max-connections 10"
 GATEWAY_FLAGS=${GATEWAY_FLAGS:-}
 
@@ -91,7 +93,25 @@ phase() { # MODE CONNECTIONS MIB
     stop_gateway
 }
 
+# Connections that are logged in and do nothing: what one costs to keep.
+idle_phase() { # CONNECTIONS
+    local conns=$1 idle peak
+    start_gateway
+    idle=$(peak_mib)
+    "$WORK/load" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
+        -host-key "$WORK/keys/host_key.pub" -connections "$conns" -mode idle -hold 5s > /dev/null
+    peak=$(peak_mib)
+    [ -n "$idle" ] && [ -n "$peak" ] || { echo "could not read the memory of the gateway" >&2; exit 1; }
+    printf '%s\t%s\t%s\n' "$conns" "$idle" "$peak" >> "$WORK/idle.tsv"
+    stop_gateway
+}
+
 echo "==> running"
+: > "$WORK/idle.tsv"
+for conns in $IDLE_CASES; do
+    echo "    $conns idle connections"
+    idle_phase "$conns"
+done
 : > "$WORK/results.tsv"
 for case in $CASES; do
     conns=${case%:*} mib=${case#*:}
@@ -102,6 +122,12 @@ for case in $CASES; do
 done
 
 {
+    if [ -s "$WORK/idle.tsv" ]; then
+        echo "| Idle connections | Peak memory of the gateway | Per connection |"
+        echo "|---|---|---|"
+        awk -F'\t' '{ printf "| %d | %d MiB | %d KiB |\n", $1, $3, ($3 - $2) * 1024 / $1 }' "$WORK/idle.tsv"
+        echo
+    fi
     echo "| Transfers | Connections | File size | Time | Throughput | Peak memory of the gateway | Per connection |"
     echo "|---|---|---|---|---|---|---|"
     awk -F'\t' '{

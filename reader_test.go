@@ -198,8 +198,10 @@ func TestReaderLargeRequestAcrossTheBuffer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 6 MiB from 5 MiB before the end of what is buffered
-	large := make([]byte, 6*1024*1024)
+	// 8 MiB from 5 MiB before the end of what is buffered: more than the
+	// buffer has room for, so room is made, and not at the cost of the
+	// 5 MiB the request begins with
+	large := make([]byte, 8*1024*1024)
 	start := off - 5*1024*1024
 	if _, err := r.ReadAt(large, start); err != nil {
 		t.Fatalf("ReadAt(offset=%d, %d bytes): %v", start, len(large), err)
