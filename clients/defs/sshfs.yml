@@ -22,4 +22,10 @@ verbs:
   rename:   mv "$MNT/$SRC" "$MNT/$DST"
   mkdir:    mkdir "$MNT/$PREFIX"
   rmdir:    rmdir "$MNT/$PREFIX"
+  # what a program that resumes does on a filesystem: write what the file
+  # lacks at its end, without truncating it. The object is there before
+  # and after, so what is waited for is the gateway ending the upload,
+  # whether dd failed or not. Not being able to confirm that ends the
+  # step with 70, past anything a scenario does about a failed resume.
+  resume:   size=$(stat -c %s "$MNT/$KEY") && { dd if="$FILE" of="$MNT/$KEY" bs="$size" skip=1 seek=1 conv=notrunc status=none; rc=$?; wait-uploads-ended "$KEY" || exit 70; [ "$rc" -eq 0 ]; }
   put_tree: cp -r "$DIR" "$MNT/$PREFIX" && (cd "$DIR" && find . -type f | sed 's|^\./||' | while read -r f; do wait-object "$PREFIX/$f"; done)

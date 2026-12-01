@@ -305,6 +305,9 @@ func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(err
 	})
 	u.act = h.act
 	h.addUpload(loc, u)
+	// With the write event that ends it, this tells from the log whether
+	// an upload is still open. An open that was refused begins none.
+	h.logger.LogAttrs(ctx, slog.LevelDebug, "upload begun", slog.String("path", loc.String()))
 	return u, nil
 }
 

@@ -1,0 +1,22 @@
+desc: A resume, whether it works or not, leaves the whole file or the part that was there
+vars:
+  client: yaml://${CLIENT_FILE}
+steps:
+  seed:
+    exec:
+      command: put-object resume-harmless/file.bin $FIXTURES/2k.head.bin
+    test: current.exit_code == 0
+  resume:
+    desc: its outcome is not judged here
+    exec:
+      command: |
+        FILE=$FIXTURES/2k.bin KEY=resume-harmless/file.bin
+        {{ vars.client.verbs.resume }} || echo the resume failed
+    test: current.exit_code == 0
+  stored:
+    desc: the object is the part that was there or the whole file, and nothing else
+    exec:
+      command: |
+        same-object resume-harmless/file.bin $FIXTURES/2k.head.bin 2>/dev/null \
+          || same-object resume-harmless/file.bin $FIXTURES/2k.bin
+    test: current.exit_code == 0

@@ -82,6 +82,7 @@ it logged (`<scenario>.server.jsonl`), and every command with its output
 | `mkdir` | `PREFIX` | |
 | `rmdir` | `PREFIX` | |
 | `put_tree` | `DIR`, `PREFIX` | the contents of `DIR` end up under `PREFIX` |
+| `resume` | `FILE`, `KEY` | resumes the upload of `FILE` to `KEY`, of which the first part is stored |
 
 `KEY`, `PREFIX`, `SRC` and `DST` are relative to the client's bucket: the
 SFTP path is `/$BUCKET/$KEY`. The arguments are shell variables, not
@@ -91,8 +92,10 @@ In the environment are `HOST`, `PORT`, `BUCKET`, `ACCESS_KEY`,
 key as a known_hosts file), `HOST_FINGERPRINT` (the same as
 `SHA256:<base64>`), `SSH_OPTS` (options for OpenSSH programs: the key,
 the known_hosts file, nothing of the caller's configuration), `LIB`,
-`TOOLS` (where `setup` keeps a downloaded client) and `STATE_DIR` (a
-directory for the client's own configuration).
+`TOOLS` (where `setup` keeps a downloaded client), `STATE_DIR` (a
+directory for the client's own configuration) and `GATEWAY_LOG` (the log
+of the gateway, which `wait-uploads-ended` reads to wait for the end of
+an upload that a client does not wait for itself).
 
 ## Adding a client
 
@@ -107,6 +110,13 @@ Things runn does that are easy to trip on:
 
 - `vars.client` is the client definition, so a verb name must be an
   identifier (`put_tree`, not `put-tree`).
+- A command with an expression (`{{ ... }}`) and, anywhere in it, a colon
+  followed by a space is run as one broken line, its newlines escaped.
+  Keep ": " out of such commands.
+- A command stops at its first line that fails. To go on after a verb
+  that may fail, put `|| ...` on its line. A verb that must not be
+  excused that way, because it could not even tell what happened, ends
+  the step itself with `exit`.
 - A scenario that would pass without doing anything proves nothing: check
   the result through `same-object` / `no-object` or the client's output,
   not the exit code alone.

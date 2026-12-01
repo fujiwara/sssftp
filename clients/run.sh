@@ -61,8 +61,18 @@ export TOOLS=$WORK/tools
 echo "==> installing tools (mise, pinned in mise.toml and clients/mise.toml)"
 mise trust --quiet 2>/dev/null || true
 mise --cd clients trust --quiet 2>/dev/null || true
-mise install
-mise --cd clients install
+# A download or its verification fails now and then; what is installed
+# stays, so another attempt goes on from there.
+mise_install() {
+    for attempt in 1 2 3; do
+        mise "$@" install && return 0
+        echo "mise install failed (attempt $attempt)" >&2
+        sleep 5
+    done
+    return 1
+}
+mise_install
+mise_install --cd clients
 # the tools under test, runn, yq, jq and the root mise.toml's backends
 eval "$(mise --cd clients env --shell bash)"
 export PATH=$ROOT/clients/bin:$PATH
@@ -70,6 +80,8 @@ export PATH=$ROOT/clients/bin:$PATH
 echo "==> generating fixtures"
 [ -f "$FIXTURES/1k.bin" ] || head -c 1024 /dev/urandom > "$FIXTURES/1k.bin"
 [ -f "$FIXTURES/2k.bin" ] || head -c 2048 /dev/urandom > "$FIXTURES/2k.bin"
+# what an upload of 2k.bin that was cut off half way would have left
+[ -f "$FIXTURES/2k.head.bin" ] || head -c 1024 "$FIXTURES/2k.bin" > "$FIXTURES/2k.head.bin"
 # several parts of the gateway's multipart upload (8 MiB each) and a rest
 BIG=$((64 * 1024 * 1024 + 12345))
 [ -f "$FIXTURES/big.bin" ] && [ "$(wc -c < "$FIXTURES/big.bin")" = "$BIG" ] || head -c "$BIG" /dev/urandom > "$FIXTURES/big.bin"
@@ -162,6 +174,8 @@ run_client() {
     trap cleanup EXIT
 
     local log=$dir/sssftp.log
+    # for the helpers that wait for what the gateway has done
+    export GATEWAY_LOG=$log
     # -debug logs every SFTP request, which the report counts
     "$WORK/sssftp" -listen "127.0.0.1:$PORT" -host-key "$WORK/keys/host_key" \
         -endpoint "$BACKEND_ENDPOINT" -users "$WORK/users.json" -debug -log-format json 2> "$log" &

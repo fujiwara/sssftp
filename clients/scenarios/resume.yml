@@ -1,0 +1,20 @@
+desc: Resume an upload that was cut off half way
+vars:
+  client: yaml://${CLIENT_FILE}
+steps:
+  seed:
+    desc: the first half of the file is stored, as a cut-off upload could have left it
+    exec:
+      command: put-object resume/file.bin $FIXTURES/2k.head.bin
+    test: current.exit_code == 0
+  resume:
+    exec:
+      command: |
+        FILE=$FIXTURES/2k.bin KEY=resume/file.bin
+        {{ vars.client.verbs.resume }}
+    test: current.exit_code == 0
+  complete:
+    desc: the whole file is stored
+    exec:
+      command: same-object resume/file.bin $FIXTURES/2k.bin
+    test: current.exit_code == 0

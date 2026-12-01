@@ -25,5 +25,6 @@ case $verb in
     mkdir)    run "mkdir $(q "/$BUCKET/$1")" ;;
     rmdir)    run "rmdir $(q "/$BUCKET/$1")" ;;
     put_tree) run "mirror -R $(q "$1") $(q "/$BUCKET/$2")" ;;
+    resume)   run "put -c $(q "$1") -o $(q "/$BUCKET/$2")" ;;
     *)        echo "unknown verb: $verb" >&2; exit 2 ;;
 esac

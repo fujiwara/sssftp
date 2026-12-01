@@ -12,3 +12,4 @@ verbs:
   mkdir:    $PARAMIKO mkdir "$PREFIX"
   rmdir:    $PARAMIKO rmdir "$PREFIX"
   put_tree: $PARAMIKO put_tree "$DIR" "$PREFIX"
+  resume:   $PARAMIKO resume "$FILE" "$KEY"

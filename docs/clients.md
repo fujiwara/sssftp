@@ -4,8 +4,8 @@ What works with which client. It is drawn from the
 [client compatibility run](../clients/README.md), which runs each client
 below through the same scenarios: a small file, a file of several
 multipart parts, overwriting a file, renaming, directories, a directory
-tree, a listing of more than a thousand entries, and names with spaces,
-non-ASCII characters and `+`. What a client does outside those is not
+tree, a listing of more than a thousand entries, names with spaces,
+non-ASCII characters and `+`, and resuming an upload. What a client does outside those is not
 covered here.
 
 The run has two backends, versitygw and s3rp. The results are the same
@@ -26,7 +26,8 @@ on both.
 | WinSCP | PuTTY's SSH, its own SFTP | password |
 
 All of them pass every scenario they have the commands for, with their
-default settings. WinSCP and rclone work better with one setting changed
+default settings, except resuming an upload, which the gateway does not
+support ([below](#resuming-an-upload)). WinSCP and rclone work better with one setting changed
 ([below](#winscp-and-rclone-turn-off-uploads-to-a-temporary-name)). `scp` only copies, and curl has no recursive upload.
 sshfs passes with one thing to know, [below](#sshfs-a-file-is-stored-after-the-program-that-wrote-it-returns).
 
@@ -75,6 +76,34 @@ storage, for the same reasons.
 
 With rclone, the S3 backend is the better choice where the user has S3
 credentials: it speaks to the storage directly.
+
+## Resuming an upload
+
+The gateway does not support resuming or appending: a file is always
+uploaded whole ([design](design/upload.md)). What a client's resume
+command does about that differs, and one of them does not say that it
+failed. The compatibility run stores the first half of a file and asks
+each client to resume its upload.
+
+| Client | Command | What happens |
+|---|---|---|
+| OpenSSH `sftp` | `reput` | Fails: "Operation unsupported". The file is opened for appending, which the gateway refuses |
+| Paramiko | a file opened with mode `a` | Fails in the same way |
+| lftp | `put -c` | Fails: "file has a gap (resume and append are not supported)". It writes from where it resumes, and the gateway refuses the file when it is closed |
+| curl | `-C -` | **Exits with 0, and the file is not changed.** It writes from where it resumes like lftp, and does not report that the close failed |
+| sshfs | a program that writes at the end of the file | **The program is told nothing, and the file is not changed.** The mount closes files in the background, so the failure of the close reaches nobody |
+| WinSCP | `put -resume` | Works: it uploads the whole file again |
+| PuTTY `psftp` | `reput` | Works: "restarting at file position 0", it uploads the whole file again |
+
+After a resume that failed, the part that was stored is still there,
+unchanged. The answer in every case is to upload the file again from the
+start.
+
+With curl, do not use `-C -` against the gateway: there is no way to tell
+from its exit code that nothing was uploaded. The same goes for programs
+that append to files or continue them through an sshfs mount.
+
+rclone and `scp` have no resume.
 
 ## sshfs: a file is stored after the program that wrote it returns
 
@@ -151,8 +180,8 @@ does.
 These are limits of the gateway, not of a client. See the
 [design](design/README.md).
 
-- Resuming or appending to an upload (`reput` in OpenSSH, `put -c` in
-  lftp, `-C -` in curl, WinSCP's resume of an interrupted transfer).
+- Resuming or appending to an upload
+  ([above](#resuming-an-upload)).
 - Renaming a file larger than 5 GiB, which is also what an upload to a
   temporary name ends with.
 - Renaming a directory.

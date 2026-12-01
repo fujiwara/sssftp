@@ -14,6 +14,7 @@ verb=$1
 shift
 case $verb in
     put)    c -T "$1" "$(url "$BUCKET/$2")" ;;
+    resume) c -C - -T "$1" "$(url "$BUCKET/$2")" ;;
     get)    c -o "$2" "$(url "$BUCKET/$1")" ;;
     list)   c -l "$(url "$BUCKET/$1")/" ;;
     delete) quote "rm $(q "/$BUCKET/$1")" ;;

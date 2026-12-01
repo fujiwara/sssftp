@@ -39,6 +39,7 @@ case $verb in
     rename)   session "mv $(q "/$BUCKET/$1") $(q "/$BUCKET/$2")" ;;
     mkdir)    session "mkdir $(q "/$BUCKET/$1")" ;;
     rmdir)    session "rmdir $(q "/$BUCKET/$1")" ;;
+    resume)   session "put -resume $(q "$(win "$1")") $(q "/$BUCKET/$2")" ;;
     put_tree) session "put ${WINSCP_PUT_OPTIONS:-} $(q "$(win "$1")\\*") $(q "/$BUCKET/$2/")" ;;
     *)        echo "unknown verb: $verb" >&2; exit 2 ;;
 esac
