@@ -1,15 +1,136 @@
-# {{ .Project.Name }}
+# sssftp
 
-{{ .Project.Description }}
+sssftp is an SFTP gateway for existing S3-compatible object storage.
 
-## Usage
+It is a Go library for building an SFTP server whose files are objects in S3 buckets, plus a reference server. Users log in over SFTP and work on their buckets with their own S3 credentials. The gateway has no storage credentials of its own and keeps nothing on local disk.
 
-FIXME
+**Status: proof of concept.** It works against a local S3-compatible server, but it has no rate limiting, connection limits, or graceful shutdown yet. Do not expose it to the internet.
+
+## Features
+
+- Paths are `/<bucket>/<key>`, like the PATH home directory type of AWS Transfer Family
+- Public key authentication, and password authentication with an S3 access key ID and secret access key
+- Authentication is an interface. Your implementation decides who may log in and which S3 credentials they get
+- Uploads are streamed to S3 as multipart uploads through a bounded amount of memory
+- List, stat, read, write, remove, mkdir, rmdir, and rename of files
+
+## Limitations
+
+- Resume and append of uploads are not supported. A file is always uploaded whole
+- The largest file that can be uploaded is about 78 GiB (10,000 parts of 8 MiB)
+- Directories cannot be renamed. Files larger than 5 GiB cannot be renamed
+- Rename is a copy followed by a delete, and is not atomic
+- Permissions, ownership, and times cannot be set. Requests to set them succeed and do nothing
+- Symbolic links and hard links are not supported
+- Only the SFTP subsystem is served: no shell, no exec, no port forwarding
+
+## Try it locally
+
+This needs [versitygw](https://github.com/versity/versitygw) as the local S3-compatible server.
+
+```console
+$ make run-versitygw   # terminal 1: S3 server on 127.0.0.1:7070 with a bucket "test"
+$ make run-local       # terminal 2: sssftp on 127.0.0.1:2222
+$ sftp -P 2222 sssftp@127.0.0.1    # password: sssftp-secret
+sftp> cd /test
+sftp> put README.md
+```
+
+The user name and password are the access key ID and secret access key of the S3 server.
+
+## Reference server
+
+```console
+$ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-listen` | `127.0.0.1:2222` | Address to listen on |
+| `-host-key` | (temporary key) | Path to the SSH host private key. Created if it does not exist |
+| `-access-key-login` | `true` | Accept an S3 access key ID and secret access key as user name and password |
+| `-endpoint` | (AWS) | S3 endpoint URL for access key login |
+| `-region` | `us-east-1` | S3 region for access key login |
+| `-path-style` | `true` | Use path-style S3 addressing for access key login |
+| `-users` | | Path to a JSON file of users for public key authentication |
+| `-debug` | `false` | Enable debug logging |
+
+### Users for public key authentication
+
+```json
+{
+  "users": [
+    {
+      "name": "alice",
+      "authorized_keys": ["ssh-ed25519 AAAA... alice@example"],
+      "home_directory": "/bucket/prefix",
+      "s3": {
+        "endpoint": "http://127.0.0.1:7070",
+        "region": "us-east-1",
+        "access_key_id": "...",
+        "secret_access_key": "...",
+        "use_path_style": true
+      }
+    }
+  ]
+}
+```
+
+This file holds secret access keys in plain text. It is meant for local use.
+
+## Library
+
+Implement `PublicKeyAuthenticator`, `PasswordAuthenticator`, or both, and run a `Server`.
+
+```go
+type myAuth struct{}
+
+// LookupUser returns the public keys registered for a user name and the
+// S3 access to use when one of them authenticates.
+func (myAuth) LookupUser(ctx context.Context, req *sssftp.AuthRequest) (*sssftp.User, error) {
+	keys, creds, err := lookupInMyService(ctx, req.User)
+	if err != nil {
+		return nil, sssftp.ErrAuthFailed
+	}
+	return &sssftp.User{
+		PublicKeys: keys,
+		Session: &sssftp.Session{
+			User:          req.User,
+			HomeDirectory: "/" + req.User + "-bucket",
+			Endpoint:      "https://s3.example.com",
+			Region:        "us-east-1",
+			Credentials:   creds, // an aws.CredentialsProvider
+		},
+	}, nil
+}
+
+func main() {
+	srv := &sssftp.Server{
+		HostKeys:               []ssh.Signer{hostKey},
+		PublicKeyAuthenticator: myAuth{},
+	}
+	l, _ := net.Listen("tcp", ":2222")
+	log.Fatal(srv.Serve(context.Background(), l))
+}
+```
+
+`Server.EventHook` receives login and file operation events, for audit logs.
+
+## Design
+
+See [docs/design](docs/design/README.md) for the design and [docs/ADR](docs/ADR) for the decisions behind it.
+
+## Testing
+
+```console
+$ make test              # unit tests
+$ make test-integration  # starts versitygw and runs all tests
+```
 
 ## LICENSE
 
-{{ .Project.License }}
+MIT
 
 ## Author
 
-{{ .Project.Author.Name }} <{{ .Project.Author.Email }}>
+FUJIWARA Shunichiro

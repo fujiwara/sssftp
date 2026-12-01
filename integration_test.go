@@ -1,0 +1,800 @@
+package sssftp_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/fujiwara/sssftp"
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+// The integration tests need an S3-compatible server. They are skipped unless
+// these environment variables are set. See `make test-integration`.
+const (
+	envEndpoint  = "SSSFTP_TEST_S3_ENDPOINT"
+	envAccessKey = "SSSFTP_TEST_S3_ACCESS_KEY"
+	envSecretKey = "SSSFTP_TEST_S3_SECRET_KEY"
+	envRegion    = "SSSFTP_TEST_S3_REGION"
+)
+
+// eventRecorder is an EventHook that keeps the events it receives.
+type eventRecorder struct {
+	mu     sync.Mutex
+	events []sssftp.Event
+}
+
+func (r *eventRecorder) HandleEvent(_ context.Context, ev *sssftp.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, *ev)
+}
+
+// find returns the recorded events of the given type and path.
+func (r *eventRecorder) find(typ sssftp.EventType, path string) []sssftp.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var found []sssftp.Event
+	for _, ev := range r.events {
+		if ev.Type == typ && ev.Path == path {
+			found = append(found, ev)
+		}
+	}
+	return found
+}
+
+// testEnv is a running sssftp server in front of a test bucket.
+type testEnv struct {
+	addr      string
+	hostKey   ssh.PublicKey
+	accessKey string
+	secretKey string
+	userKey   ssh.Signer // key of the public key user "alice"
+	bucket    string
+	s3        *s3.Client
+	events    *eventRecorder
+}
+
+func newSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
+func setup(t *testing.T) *testEnv {
+	t.Helper()
+	endpoint := os.Getenv(envEndpoint)
+	if endpoint == "" {
+		t.Skipf("%s is not set", envEndpoint)
+	}
+	env := &testEnv{
+		accessKey: os.Getenv(envAccessKey),
+		secretKey: os.Getenv(envSecretKey),
+		userKey:   newSigner(t),
+		bucket:    fmt.Sprintf("sssftp-test-%d", time.Now().UnixNano()),
+		events:    &eventRecorder{},
+	}
+	region := os.Getenv(envRegion)
+	if region == "" {
+		region = "us-east-1"
+	}
+	ctx := t.Context()
+
+	env.s3 = s3.New(s3.Options{
+		Region:                     region,
+		BaseEndpoint:               &endpoint,
+		UsePathStyle:               true,
+		Credentials:                credentials.NewStaticCredentialsProvider(env.accessKey, env.secretKey, ""),
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
+	})
+	if _, err := env.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &env.bucket}); err != nil {
+		t.Fatalf("failed to create the test bucket: %v", err)
+	}
+	t.Cleanup(func() { env.removeBucket(t) })
+
+	users, err := sssftp.NewStaticAuthenticator([]sssftp.StaticUser{{
+		Name:           "alice",
+		AuthorizedKeys: []string{string(ssh.MarshalAuthorizedKey(env.userKey.PublicKey()))},
+		HomeDirectory:  "/" + env.bucket,
+		S3: sssftp.StaticS3{
+			Endpoint:        endpoint,
+			Region:          region,
+			AccessKeyID:     env.accessKey,
+			SecretAccessKey: env.secretKey,
+			UsePathStyle:    true,
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey := newSigner(t)
+	env.hostKey = hostKey.PublicKey()
+	srv := &sssftp.Server{
+		HostKeys:               []ssh.Signer{hostKey},
+		PublicKeyAuthenticator: users,
+		PasswordAuthenticator: &sssftp.AccessKeyAuthenticator{
+			Endpoint:     endpoint,
+			Region:       region,
+			UsePathStyle: true,
+		},
+		EventHook: env.events,
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.addr = l.Addr().String()
+	serveCtx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(serveCtx, l) }()
+	t.Cleanup(func() {
+		stop()
+		if err := <-done; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+	return env
+}
+
+func (env *testEnv) removeBucket(t *testing.T) {
+	ctx := context.Background()
+	p := s3.NewListObjectsV2Paginator(env.s3, &s3.ListObjectsV2Input{Bucket: &env.bucket})
+	var keys []string
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			t.Logf("cleanup: %v", err)
+			return
+		}
+		for _, obj := range page.Contents {
+			keys = append(keys, *obj.Key)
+		}
+	}
+	// Delete children before their directory markers.
+	slices.Sort(keys)
+	slices.Reverse(keys)
+	for _, key := range keys {
+		if _, err := env.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &env.bucket, Key: &key}); err != nil {
+			t.Logf("cleanup: %v", err)
+		}
+	}
+	if _, err := env.s3.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &env.bucket}); err != nil {
+		t.Logf("cleanup: %v", err)
+	}
+}
+
+func (env *testEnv) dialSSH(user string, auth ssh.AuthMethod) (*ssh.Client, error) {
+	return ssh.Dial("tcp", env.addr, &ssh.ClientConfig{
+		User:            user,
+		Auth:            []ssh.AuthMethod{auth},
+		HostKeyCallback: ssh.FixedHostKey(env.hostKey),
+		Timeout:         10 * time.Second,
+	})
+}
+
+// client logs in with the access key and returns an SFTP client.
+func (env *testEnv) client(t *testing.T, opts ...sftp.ClientOption) *sftp.Client {
+	t.Helper()
+	conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+	if err != nil {
+		t.Fatalf("failed to log in: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	c, err := sftp.NewClient(conn, opts...)
+	if err != nil {
+		t.Fatalf("failed to start sftp: %v", err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func (env *testEnv) path(name string) string {
+	return "/" + env.bucket + "/" + name
+}
+
+func (env *testEnv) objectExists(t *testing.T, key string) bool {
+	t.Helper()
+	_, err := env.s3.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: &env.bucket, Key: &key})
+	return err == nil
+}
+
+func randomData(t *testing.T, n int) []byte {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func putFile(t *testing.T, c *sftp.Client, path string, data []byte) {
+	t.Helper()
+	f, err := c.Create(path)
+	if err != nil {
+		t.Fatalf("create %s: %v", path, err)
+	}
+	if _, err := f.ReadFrom(bytes.NewReader(data)); err != nil {
+		f.Close()
+		t.Fatalf("write %s: %v", path, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close %s: %v", path, err)
+	}
+}
+
+func getFile(t *testing.T, c *sftp.Client, path string) []byte {
+	t.Helper()
+	f, err := c.Open(path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer f.Close()
+	var buf bytes.Buffer
+	if _, err := f.WriteTo(&buf); err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return buf.Bytes()
+}
+
+func names(infos []os.FileInfo) []string {
+	var ns []string
+	for _, fi := range infos {
+		n := fi.Name()
+		if fi.IsDir() {
+			n += "/"
+		}
+		ns = append(ns, n)
+	}
+	slices.Sort(ns)
+	return ns
+}
+
+// wantStatus checks that err is an SFTP error with the status of want.
+func wantStatus(t *testing.T, what string, err error, want error) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("%s succeeded, want %v", what, want)
+		return
+	}
+	if errors.Is(err, want) {
+		return
+	}
+	// The client reports statuses without a dedicated Go error as *sftp.StatusError.
+	if se, ok := errors.AsType[*sftp.StatusError](err); ok {
+		if code, ok := statusCodes[want]; ok && se.Code == code {
+			return
+		}
+	}
+	t.Errorf("%s: got %v, want %v", what, err, want)
+}
+
+// statusCodes are the SFTP status codes (SSH_FX_*) of errors used with wantStatus.
+var statusCodes = map[error]uint32{
+	sftp.ErrSSHFxFailure:       4,
+	sftp.ErrSSHFxOpUnsupported: 8,
+}
+
+func TestLogin(t *testing.T) {
+	env := setup(t)
+
+	t.Run("access key", func(t *testing.T) {
+		c := env.client(t)
+		wd, err := c.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wd != "/" {
+			t.Errorf("working directory is %q, want /", wd)
+		}
+	})
+	t.Run("wrong secret key", func(t *testing.T) {
+		conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey+"x"))
+		if err == nil {
+			conn.Close()
+			t.Error("login with a wrong secret key succeeded")
+		}
+	})
+	t.Run("public key", func(t *testing.T) {
+		conn, err := env.dialSSH("alice", ssh.PublicKeys(env.userKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		c, err := sftp.NewClient(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		wd, err := c.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "/" + env.bucket; wd != want {
+			t.Errorf("working directory is %q, want %q", wd, want)
+		}
+		// Relative paths start at the home directory.
+		putFile(t, c, "home.txt", []byte("hello"))
+		if !env.objectExists(t, "home.txt") {
+			t.Error("file written to a relative path is not in the home bucket")
+		}
+	})
+	t.Run("unknown public key", func(t *testing.T) {
+		conn, err := env.dialSSH("alice", ssh.PublicKeys(newSigner(t)))
+		if err == nil {
+			conn.Close()
+			t.Error("login with an unknown key succeeded")
+		}
+	})
+	t.Run("unknown user", func(t *testing.T) {
+		conn, err := env.dialSSH("bob", ssh.PublicKeys(env.userKey))
+		if err == nil {
+			conn.Close()
+			t.Error("login as an unknown user succeeded")
+		}
+	})
+	t.Run("only sftp is served", func(t *testing.T) {
+		conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		sess, err := conn.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+		if err := sess.Run("id"); err == nil {
+			t.Error("exec request succeeded")
+		}
+		if _, err := conn.Dial("tcp", "127.0.0.1:22"); err == nil {
+			t.Error("port forwarding succeeded")
+		}
+	})
+}
+
+func TestFiles(t *testing.T) {
+	env := setup(t)
+	c := env.client(t)
+
+	t.Run("small file", func(t *testing.T) {
+		data := []byte("hello, sssftp\n")
+		p := env.path("small.txt")
+		putFile(t, c, p, data)
+		if got := getFile(t, c, p); !bytes.Equal(got, data) {
+			t.Errorf("read %q, want %q", got, data)
+		}
+		fi, err := c.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.IsDir() || fi.Size() != int64(len(data)) || fi.Name() != "small.txt" {
+			t.Errorf("stat: name=%q size=%d dir=%v", fi.Name(), fi.Size(), fi.IsDir())
+		}
+		if time.Since(fi.ModTime()).Abs() > time.Hour {
+			t.Errorf("stat: unexpected modification time %v", fi.ModTime())
+		}
+		if evs := env.events.find(sssftp.EventWrite, p); len(evs) != 1 || evs[0].Bytes != int64(len(data)) || evs[0].Err != nil {
+			t.Errorf("unexpected write events: %+v", evs)
+		}
+		if evs := env.events.find(sssftp.EventRead, p); len(evs) != 1 || evs[0].Bytes != int64(len(data)) {
+			t.Errorf("unexpected read events: %+v", evs)
+		}
+	})
+
+	t.Run("empty file", func(t *testing.T) {
+		p := env.path("empty")
+		putFile(t, c, p, nil)
+		if got := getFile(t, c, p); len(got) != 0 {
+			t.Errorf("read %d bytes, want 0", len(got))
+		}
+	})
+
+	t.Run("overwrite", func(t *testing.T) {
+		p := env.path("overwrite.txt")
+		putFile(t, c, p, []byte("first version, longer"))
+		putFile(t, c, p, []byte("second"))
+		if got := getFile(t, c, p); string(got) != "second" {
+			t.Errorf("read %q, want %q", got, "second")
+		}
+	})
+
+	t.Run("multipart file", func(t *testing.T) {
+		// Two full parts and a rest.
+		data := randomData(t, 2*sssftp.DefaultPartSize+12345)
+		p := env.path("large.bin")
+		putFile(t, c, p, data)
+		if got := getFile(t, c, p); !bytes.Equal(got, data) {
+			t.Error("data read differs from the data written")
+		}
+	})
+
+	t.Run("multipart file with concurrent writes", func(t *testing.T) {
+		cc := env.client(t, sftp.UseConcurrentWrites(true))
+		data := randomData(t, 2*sssftp.DefaultPartSize+54321)
+		p := env.path("large-concurrent.bin")
+		putFile(t, cc, p, data)
+		if got := getFile(t, cc, p); !bytes.Equal(got, data) {
+			t.Error("data read differs from the data written")
+		}
+	})
+
+	t.Run("random access read", func(t *testing.T) {
+		data := randomData(t, 3*1024*1024)
+		p := env.path("random.bin")
+		putFile(t, c, p, data)
+		f, err := c.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		buf := make([]byte, 1000)
+		for _, off := range []int64{2_000_000, 0, 3*1024*1024 - 1000, 1_000_000} {
+			if _, err := f.ReadAt(buf, off); err != nil {
+				t.Fatalf("ReadAt(offset=%d): %v", off, err)
+			}
+			if !bytes.Equal(buf, data[off:off+1000]) {
+				t.Errorf("data read at offset %d differs", off)
+			}
+		}
+	})
+
+	t.Run("names that need escaping", func(t *testing.T) {
+		data := []byte("escaped")
+		src := env.path("日本語 file&#?%.txt")
+		dst := env.path("renamed 日本語+&#?%.txt")
+		putFile(t, c, src, data)
+		// The source name has no "+": versitygw 1.5.0 reads "+" in a copy
+		// source as a space even when it is sent as "%2B".
+		if err := c.Rename(src, dst); err != nil {
+			t.Fatal(err)
+		}
+		if got := getFile(t, c, dst); !bytes.Equal(got, data) {
+			t.Errorf("read %q, want %q", got, data)
+		}
+		if !env.objectExists(t, "renamed 日本語+&#?%.txt") {
+			t.Error("object is not stored under the expected key")
+		}
+		infos, err := c.ReadDir("/" + env.bucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(names(infos), "renamed 日本語+&#?%.txt") {
+			t.Errorf("file is not listed under its name: %v", names(infos))
+		}
+	})
+
+	t.Run("missing file", func(t *testing.T) {
+		_, err := c.Open(env.path("missing"))
+		wantStatus(t, "open", err, os.ErrNotExist)
+		_, err = c.Stat(env.path("missing"))
+		wantStatus(t, "stat", err, os.ErrNotExist)
+		wantStatus(t, "remove", c.Remove(env.path("missing")), os.ErrNotExist)
+		_, err = c.Stat("/sssftp-no-such-bucket/file")
+		wantStatus(t, "stat in a missing bucket", err, os.ErrNotExist)
+	})
+
+	t.Run("remove", func(t *testing.T) {
+		p := env.path("remove.txt")
+		putFile(t, c, p, []byte("x"))
+		if err := c.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if env.objectExists(t, "remove.txt") {
+			t.Error("object still exists after remove")
+		}
+	})
+
+	t.Run("setstat is accepted", func(t *testing.T) {
+		p := env.path("setstat.txt")
+		putFile(t, c, p, []byte("x"))
+		if err := c.Chmod(p, 0o600); err != nil {
+			t.Errorf("chmod: %v", err)
+		}
+		if err := c.Chtimes(p, time.Now(), time.Now()); err != nil {
+			t.Errorf("chtimes: %v", err)
+		}
+	})
+
+	t.Run("unsupported operations", func(t *testing.T) {
+		p := env.path("unsupported.txt")
+		putFile(t, c, p, []byte("x"))
+		_, err := c.OpenFile(p, os.O_WRONLY|os.O_APPEND)
+		wantStatus(t, "open for append", err, sftp.ErrSSHFxOpUnsupported)
+		wantStatus(t, "symlink", c.Symlink(p, env.path("link")), sftp.ErrSSHFxOpUnsupported)
+		wantStatus(t, "hard link", c.Link(p, env.path("hardlink")), sftp.ErrSSHFxOpUnsupported)
+		_, err = c.Create("/" + env.bucket)
+		wantStatus(t, "create a file as a bucket", err, os.ErrPermission)
+	})
+}
+
+func TestUnsupportedWrites(t *testing.T) {
+	env := setup(t)
+	c := env.client(t)
+
+	t.Run("resume", func(t *testing.T) {
+		p := env.path("resume.bin")
+		putFile(t, c, p, []byte("0123456789"))
+		f, err := c.OpenFile(p, os.O_WRONLY)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteAt([]byte("abc"), 10); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err == nil {
+			t.Error("close of a resumed upload succeeded")
+		}
+		// The failed upload leaves the previous object untouched.
+		if got := getFile(t, c, p); string(got) != "0123456789" {
+			t.Errorf("read %q, want the previous content", got)
+		}
+	})
+
+	t.Run("overwrite of written data", func(t *testing.T) {
+		p := env.path("rewrite.bin")
+		f, err := c.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteAt([]byte("0123456789"), 0); err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.WriteAt([]byte("abc"), 2)
+		wantStatus(t, "overwrite", err, sftp.ErrSSHFxOpUnsupported)
+		f.Close()
+		if env.objectExists(t, "rewrite.bin") {
+			t.Error("an object was stored by a failed upload")
+		}
+	})
+}
+
+func TestDirectories(t *testing.T) {
+	env := setup(t)
+	c := env.client(t)
+
+	t.Run("root lists buckets", func(t *testing.T) {
+		infos, err := c.ReadDir("/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(names(infos), env.bucket+"/") {
+			t.Errorf("bucket %s is not listed in /: %v", env.bucket, names(infos))
+		}
+		fi, err := c.Stat("/" + env.bucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fi.IsDir() {
+			t.Error("bucket is not a directory")
+		}
+	})
+
+	t.Run("mkdir and list", func(t *testing.T) {
+		if err := c.Mkdir(env.path("dir")); err != nil {
+			t.Fatal(err)
+		}
+		if !env.objectExists(t, "dir/") {
+			t.Error("directory marker object does not exist")
+		}
+		fi, err := c.Stat(env.path("dir"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fi.IsDir() {
+			t.Error("stat of a directory does not report a directory")
+		}
+		infos, err := c.ReadDir(env.path("dir"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(infos) != 0 {
+			t.Errorf("new directory is not empty: %v", names(infos))
+		}
+
+		putFile(t, c, env.path("dir/a.txt"), []byte("a"))
+		putFile(t, c, env.path("dir/sub/b.txt"), []byte("bb"))
+		putFile(t, c, env.path("top.txt"), []byte("t"))
+
+		infos, err = c.ReadDir(env.path("dir"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := names(infos), []string{"a.txt", "sub/"}; !slices.Equal(got, want) {
+			t.Errorf("listing of dir: %v, want %v", got, want)
+		}
+		infos, err = c.ReadDir("/" + env.bucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := names(infos), []string{"dir/", "top.txt"}; !slices.Equal(got, want) {
+			t.Errorf("listing of the bucket: %v, want %v", got, want)
+		}
+		// A directory that exists only as a prefix.
+		fi, err = c.Stat(env.path("dir/sub"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fi.IsDir() {
+			t.Error("stat of an implicit directory does not report a directory")
+		}
+	})
+
+	t.Run("mkdir errors", func(t *testing.T) {
+		wantStatus(t, "mkdir of an existing directory", c.Mkdir(env.path("dir")), sftp.ErrSSHFxFailure)
+		wantStatus(t, "mkdir over a file", c.Mkdir(env.path("top.txt")), sftp.ErrSSHFxFailure)
+		wantStatus(t, "mkdir of a bucket", c.Mkdir("/sssftp-new-bucket"), os.ErrPermission)
+	})
+
+	t.Run("list errors", func(t *testing.T) {
+		_, err := c.ReadDir(env.path("no-such-dir"))
+		wantStatus(t, "list of a missing directory", err, os.ErrNotExist)
+		_, err = c.ReadDir("/sssftp-no-such-bucket")
+		wantStatus(t, "list of a missing bucket", err, os.ErrNotExist)
+	})
+
+	t.Run("a directory is not a file", func(t *testing.T) {
+		wantStatus(t, "remove of a directory", c.Remove(env.path("dir")), sftp.ErrSSHFxFailure)
+		_, err := c.Create(env.path("dir"))
+		wantStatus(t, "create over a directory", err, sftp.ErrSSHFxFailure)
+	})
+
+	t.Run("rmdir", func(t *testing.T) {
+		wantStatus(t, "rmdir of a non-empty directory", c.RemoveDirectory(env.path("dir")), sftp.ErrSSHFxFailure)
+		wantStatus(t, "rmdir of a missing directory", c.RemoveDirectory(env.path("no-such-dir")), os.ErrNotExist)
+		wantStatus(t, "rmdir of a bucket", c.RemoveDirectory("/"+env.bucket), os.ErrPermission)
+
+		if err := c.Mkdir(env.path("empty-dir")); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RemoveDirectory(env.path("empty-dir")); err != nil {
+			t.Fatal(err)
+		}
+		_, err := c.Stat(env.path("empty-dir"))
+		wantStatus(t, "stat of a removed directory", err, os.ErrNotExist)
+	})
+
+	t.Run("large directory", func(t *testing.T) {
+		const count = 1100 // more than one page of ListObjectsV2
+		empty := bytes.NewReader(nil)
+		for i := range count {
+			key := fmt.Sprintf("many/file-%04d", i)
+			if _, err := env.s3.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &env.bucket, Key: &key, Body: empty}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		infos, err := c.ReadDir(env.path("many"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := names(infos)
+		if len(got) != count || got[0] != "file-0000" || got[count-1] != fmt.Sprintf("file-%04d", count-1) {
+			t.Errorf("listed %d entries, want %d", len(got), count)
+		}
+	})
+}
+
+func TestRename(t *testing.T) {
+	env := setup(t)
+	c := env.client(t)
+
+	t.Run("file", func(t *testing.T) {
+		data := []byte("rename me")
+		putFile(t, c, env.path("upload.tmp"), data)
+		if err := c.Rename(env.path("upload.tmp"), env.path("moved/upload.dat")); err != nil {
+			t.Fatal(err)
+		}
+		if env.objectExists(t, "upload.tmp") {
+			t.Error("source still exists after rename")
+		}
+		if got := getFile(t, c, env.path("moved/upload.dat")); !bytes.Equal(got, data) {
+			t.Errorf("read %q, want %q", got, data)
+		}
+	})
+
+	t.Run("existing destination", func(t *testing.T) {
+		putFile(t, c, env.path("src.txt"), []byte("new"))
+		putFile(t, c, env.path("dst.txt"), []byte("old"))
+		wantStatus(t, "rename onto an existing file", c.Rename(env.path("src.txt"), env.path("dst.txt")), sftp.ErrSSHFxFailure)
+		if got := getFile(t, c, env.path("dst.txt")); string(got) != "old" {
+			t.Errorf("destination was changed by a failed rename: %q", got)
+		}
+		if err := c.PosixRename(env.path("src.txt"), env.path("dst.txt")); err != nil {
+			t.Fatalf("posix rename: %v", err)
+		}
+		if got := getFile(t, c, env.path("dst.txt")); string(got) != "new" {
+			t.Errorf("read %q after posix rename, want %q", got, "new")
+		}
+		if env.objectExists(t, "src.txt") {
+			t.Error("source still exists after posix rename")
+		}
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		if err := c.Mkdir(env.path("rdir")); err != nil {
+			t.Fatal(err)
+		}
+		putFile(t, c, env.path("file.txt"), []byte("x"))
+		wantStatus(t, "rename of a directory", c.Rename(env.path("rdir"), env.path("rdir2")), sftp.ErrSSHFxOpUnsupported)
+		wantStatus(t, "rename of a missing file", c.Rename(env.path("missing"), env.path("x")), os.ErrNotExist)
+		wantStatus(t, "posix rename onto a directory", c.PosixRename(env.path("file.txt"), env.path("rdir")), sftp.ErrSSHFxFailure)
+	})
+}
+
+func TestInterruptedUpload(t *testing.T) {
+	env := setup(t)
+
+	for _, tc := range []struct {
+		name string
+		file string
+		size int
+	}{
+		{"before the first part", "interrupted-small.bin", 1000},
+		{"during a multipart upload", "interrupted-large.bin", sssftp.DefaultPartSize + 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			c, err := sftp.NewClient(conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := env.path(tc.file)
+			f, err := c.Create(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.Copy(f, bytes.NewReader(randomData(t, tc.size))); err != nil {
+				t.Fatal(err)
+			}
+			// Drop the connection without closing the file.
+			conn.Close()
+
+			// The server emits the write event once it has aborted the upload.
+			deadline := time.Now().Add(10 * time.Second)
+			for len(env.events.find(sssftp.EventWrite, p)) == 0 {
+				if time.Now().After(deadline) {
+					t.Fatal("the server did not finish the interrupted upload")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if evs := env.events.find(sssftp.EventWrite, p); evs[len(evs)-1].Err == nil {
+				t.Error("the write event of an interrupted upload has no error")
+			}
+			if env.objectExists(t, tc.file) {
+				t.Error("an object was stored by an interrupted upload")
+			}
+			out, err := env.s3.ListMultipartUploads(t.Context(), &s3.ListMultipartUploadsInput{Bucket: &env.bucket})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Uploads) != 0 {
+				t.Errorf("%d multipart uploads were left behind", len(out.Uploads))
+			}
+		})
+	}
+}

@@ -39,6 +39,10 @@ The gateway keeps no state on local disk. Any number of instances can run behind
 - `github.com/pkg/sftp` (request server) for the SFTP protocol
 - `github.com/aws/aws-sdk-go-v2` for the S3 API
 
+See [ADR 0013](../ADR/0013-ssh-and-sftp-libraries.md).
+
+The S3 client is configured to send and validate checksums only where S3 requires them, because not every S3-compatible service understands the newer default checksums of the SDK.
+
 ## Server API
 
 A sketch. Names may change during implementation.
@@ -57,6 +61,8 @@ err := srv.Serve(ctx, listener)
 - The embedding program supplies the host keys. sssftp does not generate or store them.
 - At least one authenticator must be set. An authentication method is offered to clients only when its authenticator is set.
 - `Serve` takes a `net.Listener` so the embedding program controls how connections arrive.
+- `Serve` runs until its context is canceled. It then closes the listener and all connections, which aborts uploads in progress. Waiting for transfers to finish is left to the future `Shutdown`.
+- `UploadConcurrency` and `ReorderBufferSize` tune memory use per upload. See [upload.md](upload.md).
 
 ## SSH surface
 

@@ -78,5 +78,26 @@ Points the embedding program must take care of:
 
 `cmd/sssftp` supports both methods:
 
-- Public key: a static file that lists users with their authorized keys, home directory, and S3 credentials.
-- Password: S3 access key login against a configured endpoint.
+- Public key: a static JSON file (`-users`) that lists users with their authorized keys, home directory, and S3 credentials. The library exposes this as `StaticAuthenticator`.
+- Password: S3 access key login (`-access-key-login`, on by default) against the endpoint given with `-endpoint`.
+
+```json
+{
+  "users": [
+    {
+      "name": "alice",
+      "authorized_keys": ["ssh-ed25519 AAAA... alice@example"],
+      "home_directory": "/bucket/prefix",
+      "s3": {
+        "endpoint": "http://127.0.0.1:7070",
+        "region": "us-east-1",
+        "access_key_id": "...",
+        "secret_access_key": "...",
+        "use_path_style": true
+      }
+    }
+  ]
+}
+```
+
+The static file holds secret access keys in plain text. It is for proof of concept and local use only.

@@ -5,8 +5,8 @@ before:
 builds:
   - env:
       - CGO_ENABLED=0
-    main: ./cmd/FIXME/
-    binary: FIXME
+    main: ./cmd/sssftp/
+    binary: sssftp
     goos:
       - linux
       - darwin

@@ -15,3 +15,7 @@
 # vendor/
 
 .envrc
+
+/sssftp
+/dist/
+/tmp/

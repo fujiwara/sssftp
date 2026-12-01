@@ -1,0 +1,75 @@
+package sssftp
+
+import (
+	"context"
+	"log/slog"
+	"net"
+	"time"
+)
+
+// EventType identifies the kind of an Event.
+type EventType string
+
+// Event types.
+const (
+	EventLogin  EventType = "login"
+	EventLogout EventType = "logout"
+	EventRead   EventType = "read"
+	EventWrite  EventType = "write"
+	EventRemove EventType = "remove"
+	EventMkdir  EventType = "mkdir"
+	EventRmdir  EventType = "rmdir"
+	EventRename EventType = "rename"
+)
+
+// Event describes something a user did. It never contains secrets.
+type Event struct {
+	Time       time.Time
+	Type       EventType
+	User       string
+	RemoteAddr net.Addr
+	// Path is the SFTP path the operation applied to.
+	Path string
+	// Target is the destination path of a rename.
+	Target string
+	// Bytes is the number of bytes transferred by a read or write.
+	Bytes int64
+	// Err is the error of a failed operation, or nil.
+	Err error
+}
+
+// EventHook receives events. Implementations must be safe for concurrent use
+// and should return quickly.
+type EventHook interface {
+	HandleEvent(ctx context.Context, ev *Event)
+}
+
+// logEventHook is the default EventHook. It writes events to a logger.
+type logEventHook struct {
+	logger *slog.Logger
+}
+
+func (h logEventHook) HandleEvent(ctx context.Context, ev *Event) {
+	attrs := []slog.Attr{
+		slog.String("event", string(ev.Type)),
+		slog.String("user", ev.User),
+	}
+	if ev.RemoteAddr != nil {
+		attrs = append(attrs, slog.String("remote_addr", ev.RemoteAddr.String()))
+	}
+	if ev.Path != "" {
+		attrs = append(attrs, slog.String("path", ev.Path))
+	}
+	if ev.Target != "" {
+		attrs = append(attrs, slog.String("target", ev.Target))
+	}
+	if ev.Type == EventRead || ev.Type == EventWrite {
+		attrs = append(attrs, slog.Int64("bytes", ev.Bytes))
+	}
+	level := slog.LevelInfo
+	if ev.Err != nil {
+		level = slog.LevelWarn
+		attrs = append(attrs, slog.String("error", ev.Err.Error()))
+	}
+	h.logger.LogAttrs(ctx, level, "sftp event", attrs...)
+}

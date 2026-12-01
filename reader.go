@@ -1,0 +1,148 @@
+package sssftp
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"sync"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+)
+
+const (
+	// readWindow is how much data behind the newest byte read stays buffered,
+	// to serve requests that arrive slightly out of order.
+	readWindow = 4 * 1024 * 1024
+	// readSkipLimit is how far ahead of the stream a request may be before
+	// the stream is restarted at the requested offset instead of read through.
+	readSkipLimit = 4 * 1024 * 1024
+	// readBehind is how far before the requested offset a new stream starts.
+	// The first request to arrive is often not the one with the lowest offset.
+	readBehind = 512 * 1024
+)
+
+// reader serves the reads of one SFTP file handle from an S3 object.
+//
+// SFTP clients read a file as many small requests that are nearly, but not
+// exactly, sequential. reader keeps one streaming GetObject open and a window
+// of recently read data, so those requests do not each cost a request to S3.
+// A request outside the window restarts the stream at its offset.
+type reader struct {
+	ctx    context.Context
+	client getObjectAPI
+	bucket string
+	key    string
+	size   int64
+	// onClose is called once with the number of bytes served.
+	onClose func(read int64)
+
+	mu       sync.Mutex
+	body     io.ReadCloser // stream positioned at bufStart+len(buf)
+	buf      []byte        // data of the object starting at bufStart
+	bufStart int64
+	served   int64
+	closed   bool
+}
+
+func newReader(ctx context.Context, client getObjectAPI, bucket, key string, size int64, onClose func(int64)) *reader {
+	return &reader{ctx: ctx, client: client, bucket: bucket, key: key, size: size, onClose: onClose}
+}
+
+// ReadAt implements io.ReaderAt. It is safe for concurrent use.
+func (r *reader) ReadAt(p []byte, off int64) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return 0, errClosed
+	}
+	if off >= r.size {
+		return 0, io.EOF
+	}
+	end := min(off+int64(len(p)), r.size)
+	streamPos := r.bufStart + int64(len(r.buf))
+	if r.body == nil || off < r.bufStart || off > streamPos+readSkipLimit {
+		streamPos = max(0, off-readBehind)
+		if err := r.restart(streamPos); err != nil {
+			return 0, err
+		}
+	}
+	if need := end - streamPos; need > 0 {
+		if err := r.fill(int(need)); err != nil {
+			r.reset()
+			return 0, sftpError(err)
+		}
+	}
+	n := copy(p, r.buf[off-r.bufStart:end-r.bufStart])
+	r.served += int64(n)
+	r.trim()
+	if end == r.size && n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// restart opens a new stream at off and drops the buffer.
+func (r *reader) restart(off int64) error {
+	r.reset()
+	out, err := r.client.GetObject(r.ctx, &s3.GetObjectInput{
+		Bucket: &r.bucket,
+		Key:    &r.key,
+		Range:  new(fmt.Sprintf("bytes=%d-", off)),
+	})
+	if err != nil {
+		return sftpError(err)
+	}
+	r.body = out.Body
+	r.bufStart = off
+	return nil
+}
+
+// fill reads n more bytes from the stream into the buffer.
+func (r *reader) fill(n int) error {
+	cur := len(r.buf)
+	if cap(r.buf)-cur < n {
+		grown := make([]byte, cur, cur+max(n, readWindow))
+		copy(grown, r.buf)
+		r.buf = grown
+	}
+	r.buf = r.buf[:cur+n]
+	read, err := io.ReadFull(r.body, r.buf[cur:])
+	r.buf = r.buf[:cur+read]
+	return err
+}
+
+// trim drops old data once the buffer holds more than twice the window.
+func (r *reader) trim() {
+	if len(r.buf) <= 2*readWindow {
+		return
+	}
+	drop := len(r.buf) - readWindow
+	kept := make([]byte, readWindow, 2*readWindow)
+	copy(kept, r.buf[drop:])
+	r.buf = kept
+	r.bufStart += int64(drop)
+}
+
+func (r *reader) reset() {
+	if r.body != nil {
+		r.body.Close()
+		r.body = nil
+	}
+	r.buf = nil
+	r.bufStart = 0
+}
+
+// Close releases the stream.
+func (r *reader) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	r.reset()
+	if r.onClose != nil {
+		r.onClose(r.served)
+	}
+	return nil
+}

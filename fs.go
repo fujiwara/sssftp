@@ -1,0 +1,471 @@
+package sssftp
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/pkg/sftp"
+)
+
+// maxCopySize is the largest object a single CopyObject can copy.
+const maxCopySize = 5 * 1024 * 1024 * 1024
+
+// handler serves the SFTP requests of one connection against S3.
+type handler struct {
+	ctx      context.Context
+	client   s3API
+	resolver pathResolver
+	upload   uploadConfig
+	emit     func(ev *Event)
+}
+
+var (
+	_ sftp.FileReader           = (*handler)(nil)
+	_ sftp.FileWriter           = (*handler)(nil)
+	_ sftp.PosixRenameFileCmder = (*handler)(nil)
+	_ sftp.FileLister           = (*handler)(nil)
+)
+
+func (h *handler) handlers() sftp.Handlers {
+	return sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h}
+}
+
+func unsupported(what string) error {
+	return fmt.Errorf("%s is not supported: %w", what, sftp.ErrSSHFxOpUnsupported)
+}
+
+func failure(msg string) error {
+	return fmt.Errorf("%s: %w", msg, sftp.ErrSSHFxFailure)
+}
+
+// objectLocation resolves p and requires it to be below a bucket.
+func (h *handler) objectLocation(p string) (location, error) {
+	loc, err := h.resolver.Resolve(p)
+	if err != nil {
+		return loc, err
+	}
+	if loc.isRoot() || loc.isBucket() {
+		return loc, fmt.Errorf("%s is not a file: %w", loc, sftp.ErrSSHFxPermissionDenied)
+	}
+	return loc, nil
+}
+
+// isDir reports whether any object exists under loc seen as a directory.
+func (h *handler) isDir(ctx context.Context, loc location) (bool, error) {
+	out, err := h.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket:  &loc.Bucket,
+		Prefix:  new(loc.dirPrefix()),
+		MaxKeys: aws.Int32(1),
+	})
+	if err != nil {
+		return false, err
+	}
+	return len(out.Contents) > 0 || len(out.CommonPrefixes) > 0, nil
+}
+
+// stat returns the attributes of loc.
+func (h *handler) stat(ctx context.Context, loc location) (*fileInfo, error) {
+	if loc.isRoot() {
+		return dirInfo("/", time.Time{}), nil
+	}
+	if loc.isBucket() {
+		if _, err := h.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &loc.Bucket}); err != nil {
+			return nil, sftpError(err)
+		}
+		return dirInfo(loc.Bucket, time.Time{}), nil
+	}
+	name := path.Base(loc.Key)
+	head, err := h.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &loc.Bucket, Key: &loc.Key})
+	if err == nil {
+		return &fileInfo{name: name, size: aws.ToInt64(head.ContentLength), modTime: aws.ToTime(head.LastModified)}, nil
+	}
+	if !isNotFound(err) {
+		return nil, sftpError(err)
+	}
+	dir, err := h.isDir(ctx, loc)
+	if err != nil {
+		return nil, sftpError(err)
+	}
+	if !dir {
+		return nil, sftp.ErrSSHFxNoSuchFile
+	}
+	return dirInfo(name, time.Time{}), nil
+}
+
+// Fileread implements sftp.FileReader.
+func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
+	loc, err := h.objectLocation(req.Filepath)
+	if err != nil {
+		return nil, err
+	}
+	head, err := h.client.HeadObject(h.ctx, &s3.HeadObjectInput{Bucket: &loc.Bucket, Key: &loc.Key})
+	if err != nil {
+		return nil, sftpError(err)
+	}
+	return newReader(h.ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64) {
+		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n})
+	}), nil
+}
+
+// Filewrite implements sftp.FileWriter.
+//
+// A file opened for writing always replaces the whole object. Files opened
+// for both reading and writing are accepted, but can only be written.
+func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
+	loc, err := h.objectLocation(req.Filepath)
+	if err != nil {
+		return nil, err
+	}
+	if req.Pflags().Append {
+		return nil, unsupported("append")
+	}
+	dir, err := h.isDir(h.ctx, loc)
+	if err != nil {
+		return nil, sftpError(err)
+	}
+	if dir {
+		return nil, failure(loc.String() + " is a directory")
+	}
+	return newUploader(h.ctx, h.client, loc.Bucket, loc.Key, h.upload, func(n int64, err error) {
+		h.emit(&Event{Type: EventWrite, Path: loc.String(), Bytes: n, Err: err})
+	}), nil
+}
+
+// Filecmd implements sftp.FileCmder.
+func (h *handler) Filecmd(req *sftp.Request) error {
+	ctx := req.Context()
+	switch req.Method {
+	case "Setstat":
+		// Permissions, ownership and times cannot be stored. Clients often
+		// set them after an upload, so the request is accepted and ignored.
+		return nil
+	case "Rename":
+		return h.rename(ctx, req, false)
+	case "Remove":
+		return h.remove(ctx, req)
+	case "Mkdir":
+		return h.mkdir(ctx, req)
+	case "Rmdir":
+		return h.rmdir(ctx, req)
+	case "Link":
+		return unsupported("hard link")
+	case "Symlink":
+		return unsupported("symbolic link")
+	}
+	return unsupported(req.Method)
+}
+
+// PosixRename implements sftp.PosixRenameFileCmder.
+func (h *handler) PosixRename(req *sftp.Request) error {
+	return h.rename(req.Context(), req, true)
+}
+
+func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool) (err error) {
+	src, err := h.objectLocation(req.Filepath)
+	if err != nil {
+		return err
+	}
+	dst, err := h.objectLocation(req.Target)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		h.emit(&Event{Type: EventRename, Path: src.String(), Target: dst.String(), Err: err})
+	}()
+
+	srcInfo, err := h.stat(ctx, src)
+	if err != nil {
+		return err
+	}
+	if srcInfo.IsDir() {
+		return unsupported("renaming a directory")
+	}
+	if srcInfo.Size() > maxCopySize {
+		return unsupported("renaming a file larger than 5 GiB")
+	}
+	if src == dst {
+		return nil
+	}
+	switch dstInfo, err := h.stat(ctx, dst); {
+	case err == nil && dstInfo.IsDir():
+		return failure(dst.String() + " is a directory")
+	case err == nil && !overwrite:
+		return failure(dst.String() + " already exists")
+	case err != nil && err != sftp.ErrSSHFxNoSuchFile:
+		return err
+	}
+	_, err = h.client.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket:     &dst.Bucket,
+		Key:        &dst.Key,
+		CopySource: new(copySource(src)),
+	})
+	if err != nil {
+		return sftpError(err)
+	}
+	// Not atomic: if this delete fails, both objects exist.
+	_, err = h.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &src.Bucket, Key: &src.Key})
+	return sftpError(err)
+}
+
+// copySource returns loc in the form CopyObject expects: the bucket and key
+// with each path segment URL-encoded.
+func copySource(loc location) string {
+	segments := strings.Split(loc.Key, "/")
+	for i, seg := range segments {
+		segments[i] = url.PathEscape(seg)
+	}
+	return loc.Bucket + "/" + strings.Join(segments, "/")
+}
+
+func (h *handler) remove(ctx context.Context, req *sftp.Request) (err error) {
+	loc, err := h.objectLocation(req.Filepath)
+	if err != nil {
+		return err
+	}
+	defer func() { h.emit(&Event{Type: EventRemove, Path: loc.String(), Err: err}) }()
+
+	info, err := h.stat(ctx, loc)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return failure(loc.String() + " is a directory")
+	}
+	_, err = h.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &loc.Bucket, Key: &loc.Key})
+	return sftpError(err)
+}
+
+func (h *handler) mkdir(ctx context.Context, req *sftp.Request) (err error) {
+	loc, err := h.resolver.Resolve(req.Filepath)
+	if err != nil {
+		return err
+	}
+	defer func() { h.emit(&Event{Type: EventMkdir, Path: loc.String(), Err: err}) }()
+
+	if loc.isRoot() || loc.isBucket() {
+		return fmt.Errorf("creating a bucket is not supported: %w", sftp.ErrSSHFxPermissionDenied)
+	}
+	switch _, err := h.stat(ctx, loc); {
+	case err == nil:
+		return failure(loc.String() + " already exists")
+	case err != sftp.ErrSSHFxNoSuchFile:
+		return err
+	}
+	// An empty directory is a zero-byte object whose key ends with "/".
+	_, err = h.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: &loc.Bucket,
+		Key:    new(loc.dirPrefix()),
+		Body:   bytes.NewReader(nil),
+	})
+	return sftpError(err)
+}
+
+func (h *handler) rmdir(ctx context.Context, req *sftp.Request) (err error) {
+	loc, err := h.resolver.Resolve(req.Filepath)
+	if err != nil {
+		return err
+	}
+	defer func() { h.emit(&Event{Type: EventRmdir, Path: loc.String(), Err: err}) }()
+
+	if loc.isRoot() || loc.isBucket() {
+		return fmt.Errorf("deleting a bucket is not supported: %w", sftp.ErrSSHFxPermissionDenied)
+	}
+	marker := loc.dirPrefix()
+	out, err := h.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket:    &loc.Bucket,
+		Prefix:    &marker,
+		Delimiter: new("/"),
+		MaxKeys:   aws.Int32(2),
+	})
+	if err != nil {
+		return sftpError(err)
+	}
+	if len(out.Contents) == 0 && len(out.CommonPrefixes) == 0 {
+		return sftp.ErrSSHFxNoSuchFile
+	}
+	if len(out.CommonPrefixes) > 0 {
+		return failure(loc.String() + " is not empty")
+	}
+	for _, obj := range out.Contents {
+		if aws.ToString(obj.Key) != marker {
+			return failure(loc.String() + " is not empty")
+		}
+	}
+	_, err = h.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &loc.Bucket, Key: &marker})
+	return sftpError(err)
+}
+
+// Filelist implements sftp.FileLister.
+func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
+	loc, err := h.resolver.Resolve(req.Filepath)
+	if err != nil {
+		return nil, err
+	}
+	switch req.Method {
+	case "List":
+		if loc.isRoot() {
+			return h.listBuckets(h.ctx)
+		}
+		l := &objectLister{ctx: h.ctx, client: h.client, loc: loc}
+		// Load the first page now, to report a missing directory on open.
+		if err := l.fetch(); err != nil {
+			return nil, sftpError(err)
+		}
+		if len(l.entries) == 0 && l.done && !loc.isBucket() && !l.sawMarker {
+			return nil, sftp.ErrSSHFxNoSuchFile
+		}
+		return l, nil
+	case "Stat":
+		info, err := h.stat(req.Context(), loc)
+		if err != nil {
+			return nil, err
+		}
+		return staticLister{info}, nil
+	}
+	return nil, unsupported(req.Method)
+}
+
+func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
+	var entries staticLister
+	var token *string
+	for {
+		out, err := h.client.ListBuckets(ctx, &s3.ListBucketsInput{ContinuationToken: token})
+		if err != nil {
+			return nil, sftpError(err)
+		}
+		for _, b := range out.Buckets {
+			entries = append(entries, dirInfo(aws.ToString(b.Name), aws.ToTime(b.CreationDate)))
+		}
+		token = out.ContinuationToken
+		if aws.ToString(token) == "" {
+			return entries, nil
+		}
+	}
+}
+
+// staticLister lists a fixed set of entries.
+type staticLister []os.FileInfo
+
+func (l staticLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
+	if offset >= int64(len(l)) {
+		return 0, io.EOF
+	}
+	n := copy(dst, l[offset:])
+	if n < len(dst) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// objectLister lists the entries of a directory page by page.
+// ListAt is called with increasing offsets, so pages already returned are dropped.
+type objectLister struct {
+	ctx    context.Context
+	client s3API
+	loc    location
+
+	entries   []os.FileInfo // entries fetched and not yet returned
+	base      int64         // offset of entries[0]
+	token     *string
+	done      bool
+	sawMarker bool
+}
+
+// fetch loads the next page of entries.
+func (l *objectLister) fetch() error {
+	prefix := l.loc.dirPrefix()
+	out, err := l.client.ListObjectsV2(l.ctx, &s3.ListObjectsV2Input{
+		Bucket:            &l.loc.Bucket,
+		Prefix:            &prefix,
+		Delimiter:         new("/"),
+		ContinuationToken: l.token,
+	})
+	if err != nil {
+		return err
+	}
+	for _, p := range out.CommonPrefixes {
+		name := strings.TrimSuffix(strings.TrimPrefix(aws.ToString(p.Prefix), prefix), "/")
+		if name != "" {
+			l.entries = append(l.entries, dirInfo(name, time.Time{}))
+		}
+	}
+	for _, obj := range out.Contents {
+		name := strings.TrimPrefix(aws.ToString(obj.Key), prefix)
+		if name == "" {
+			// The marker object of this directory itself.
+			l.sawMarker = true
+			continue
+		}
+		l.entries = append(l.entries, &fileInfo{name: name, size: aws.ToInt64(obj.Size), modTime: aws.ToTime(obj.LastModified)})
+	}
+	l.token = out.NextContinuationToken
+	l.done = !aws.ToBool(out.IsTruncated) || aws.ToString(l.token) == ""
+	return nil
+}
+
+func (l *objectLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
+	if offset < l.base {
+		return 0, failure("directory listing cannot be rewound")
+	}
+	skip := int(offset - l.base)
+	for skip >= len(l.entries) && !l.done {
+		skip -= len(l.entries)
+		l.base += int64(len(l.entries))
+		l.entries = l.entries[:0]
+		if err := l.fetch(); err != nil {
+			return 0, sftpError(err)
+		}
+	}
+	if skip >= len(l.entries) {
+		return 0, io.EOF
+	}
+	n := copy(dst, l.entries[skip:])
+	l.entries = l.entries[skip+n:]
+	l.base = offset + int64(n)
+	if len(l.entries) == 0 && l.done {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// fileInfo describes a file or directory to SFTP clients.
+type fileInfo struct {
+	name    string
+	size    int64
+	modTime time.Time
+	dir     bool
+}
+
+// dirInfo describes a directory. Directories other than buckets have no
+// modification time in S3; pass the zero time to report the Unix epoch.
+func dirInfo(name string, modTime time.Time) *fileInfo {
+	if modTime.IsZero() {
+		modTime = time.Unix(0, 0)
+	}
+	return &fileInfo{name: name, modTime: modTime, dir: true}
+}
+
+var _ os.FileInfo = (*fileInfo)(nil)
+
+func (fi *fileInfo) Name() string       { return fi.name }
+func (fi *fileInfo) Size() int64        { return fi.size }
+func (fi *fileInfo) ModTime() time.Time { return fi.modTime }
+func (fi *fileInfo) IsDir() bool        { return fi.dir }
+func (fi *fileInfo) Sys() any           { return nil }
+
+func (fi *fileInfo) Mode() fs.FileMode {
+	if fi.dir {
+		return fs.ModeDir | 0o755
+	}
+	return 0o644
+}

@@ -45,7 +45,8 @@ S3 has no directories. sssftp presents them as follows.
 ### Rename
 
 - Not atomic. If the delete fails after the copy, both objects exist.
-- Plain SFTP rename fails when the destination exists. `posix-rename@openssh.com` overwrites it.
+- Plain SFTP rename fails when the destination exists. `posix-rename@openssh.com` overwrites it. See [ADR 0012](../ADR/0012-rename-onto-existing-file.md).
+- The source and destination can be in different buckets.
 - Objects larger than 5 GiB cannot be copied with a single CopyObject. Renaming them returns an error for now.
 - Directory rename would have to copy and delete every object under the prefix, with time proportional to the object count and a half-moved result on failure. It is rejected instead.
 
@@ -58,7 +59,7 @@ Many clients set permissions or modification time after an upload. Returning an 
 | Attribute | Value |
 |---|---|
 | Size | Object size. 0 for directories |
-| Modification time | Object LastModified. Bucket creation date for buckets. Unset for other directories |
+| Modification time | Object LastModified. Bucket creation date for buckets in the listing of `/`. The Unix epoch for other directories, which have no time in S3 |
 | Mode | Regular file `0644`, directory `0755` |
 | Owner | uid and gid 0 |
 
@@ -66,9 +67,10 @@ Many clients set permissions or modification time after an upload. Returning an 
 
 SFTP clients read a file as many small requests, often several in parallel and slightly out of order. Issuing one GetObject per request would be slow and costly.
 
-- An open file keeps a ranged GetObject stream and a read-ahead buffer in memory.
-- Requests that fall inside or just after the buffered window are served from it.
-- A request far from the window (a seek) starts a new ranged GetObject at that offset.
-- The buffer size is bounded per open file.
+- An open file keeps one ranged GetObject stream and a window of the data most recently read from it (4 MiB, at most 8 MiB before it is trimmed).
+- A request inside the window is served from memory. A request up to 4 MiB past the stream position is served by reading the stream forward.
+- Any other request (a seek) starts a new ranged GetObject.
+- A new stream starts 512 KiB before the requested offset, because the first request to arrive is often not the one with the lowest offset.
+- The size is taken from HeadObject when the file is opened. A missing object is reported at open.
 
-Files opened for both reading and writing are not supported.
+A file opened for both reading and writing is treated as opened for writing. Reading from it fails. See [ADR 0011](../ADR/0011-read-write-open-is-write-only.md).

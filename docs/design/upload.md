@@ -41,7 +41,9 @@ Memory per open file is bounded by:
 - the part buffers being filled or uploaded (part size × upload concurrency), and
 - the reorder buffer limit.
 
-When all upload slots are busy, `WriteAt` blocks until one frees up. The SFTP client then slows down through the normal SSH flow control. Both limits are server settings.
+When all upload slots are busy, `WriteAt` blocks until one frees up. The SFTP client then slows down through the normal SSH flow control.
+
+Both limits are `Server` settings. The defaults are an upload concurrency of 2 and a reorder buffer of 16 MiB, which bounds one upload at about 40 MiB: the part being filled, two parts being uploaded, and the reorder buffer. See [ADR 0014](../ADR/0014-upload-buffer-defaults.md).
 
 ## Unsupported write patterns
 
@@ -60,4 +62,5 @@ Opening a file for writing always replaces the whole object.
 
 - The object appears, or replaces the previous one, only when Close succeeds. Until then readers see the old state.
 - If the connection drops, or any write or part upload fails, the multipart upload is aborted. No partial object is left.
+- A dropped connection is told apart from a normal close by the SFTP library, which reports a transfer error to the open file before closing it.
 - An abort can itself fail (for example when the gateway process is killed). Operators should set a lifecycle rule on the storage service that removes incomplete multipart uploads.

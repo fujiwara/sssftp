@@ -1,0 +1,148 @@
+// Command sssftp is a reference SFTP gateway server for S3-compatible object storage.
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+
+	"github.com/fujiwara/sssftp"
+	"golang.org/x/crypto/ssh"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), signals()...)
+	defer stop()
+	if err := run(ctx, os.Args[1:]); err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
+	}
+}
+
+type options struct {
+	listen         string
+	hostKey        string
+	endpoint       string
+	region         string
+	pathStyle      bool
+	accessKeyLogin bool
+	users          string
+	debug          bool
+	version        bool
+}
+
+func parseOptions(args []string) (*options, error) {
+	var o options
+	fl := flag.NewFlagSet("sssftp", flag.ContinueOnError)
+	fl.StringVar(&o.listen, "listen", "127.0.0.1:2222", "address to listen on")
+	fl.StringVar(&o.hostKey, "host-key", "", "path to the SSH host private key; created if it does not exist. A temporary key is used if empty")
+	fl.StringVar(&o.endpoint, "endpoint", "", "S3 endpoint URL for access key login (default: AWS)")
+	fl.StringVar(&o.region, "region", "us-east-1", "S3 region for access key login")
+	fl.BoolVar(&o.pathStyle, "path-style", true, "use path-style S3 addressing for access key login")
+	fl.BoolVar(&o.accessKeyLogin, "access-key-login", true, "accept an S3 access key ID and secret access key as user name and password")
+	fl.StringVar(&o.users, "users", "", "path to a JSON file of users for public key authentication")
+	fl.BoolVar(&o.debug, "debug", false, "enable debug logging")
+	fl.BoolVar(&o.version, "version", false, "show version")
+	if err := fl.Parse(args); err != nil {
+		return nil, err
+	}
+	if !o.accessKeyLogin && o.users == "" {
+		return nil, errors.New("no authentication method: set -users or enable -access-key-login")
+	}
+	return &o, nil
+}
+
+func run(ctx context.Context, args []string) error {
+	o, err := parseOptions(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if o.version {
+		fmt.Println(sssftp.Version)
+		return nil
+	}
+	level := slog.LevelInfo
+	if o.debug {
+		level = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+
+	hostKey, err := loadHostKey(o.hostKey, logger)
+	if err != nil {
+		return err
+	}
+	srv := &sssftp.Server{
+		HostKeys: []ssh.Signer{hostKey},
+		Logger:   logger,
+	}
+	if o.accessKeyLogin {
+		srv.PasswordAuthenticator = &sssftp.AccessKeyAuthenticator{
+			Endpoint:     o.endpoint,
+			Region:       o.region,
+			UsePathStyle: o.pathStyle,
+		}
+	}
+	if o.users != "" {
+		auth, err := sssftp.LoadStaticAuthenticator(o.users)
+		if err != nil {
+			return err
+		}
+		srv.PublicKeyAuthenticator = auth
+	}
+
+	l, err := net.Listen("tcp", o.listen)
+	if err != nil {
+		return err
+	}
+	logger.Info("sssftp started",
+		"version", sssftp.Version,
+		"listen", l.Addr().String(),
+		"host_key_fingerprint", ssh.FingerprintSHA256(hostKey.PublicKey()),
+		"access_key_login", o.accessKeyLogin,
+		"public_key_login", o.users != "",
+	)
+	return srv.Serve(ctx, l)
+}
+
+// loadHostKey reads the host key at path, creating it if it does not exist.
+// An empty path yields a key that lasts only for this process.
+func loadHostKey(path string, logger *slog.Logger) (ssh.Signer, error) {
+	if path != "" {
+		b, err := os.ReadFile(path)
+		if err == nil {
+			return ssh.ParsePrivateKey(b)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		logger.Warn("using a temporary host key; set -host-key to keep it across restarts")
+	} else {
+		block, err := ssh.MarshalPrivateKey(priv, "sssftp host key")
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			return nil, err
+		}
+		logger.Info("created a host key", "path", path)
+	}
+	return ssh.NewSignerFromKey(priv)
+}
