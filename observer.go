@@ -69,6 +69,12 @@ type OperationResult struct {
 	// Bytes is the number of bytes read or written. It is zero for other
 	// operations.
 	Bytes int64
+	// Streams is the number of streams a read took from the storage
+	// service: GetObject calls. It is one for a file read from start to
+	// end, and one more for every time the client asked for data that is
+	// before, or far ahead of, what the server keeps of the stream. It
+	// is zero for other operations, and for a file nothing was read of.
+	Streams int
 }
 
 // noopObserver is the Observer of a Server that has none.

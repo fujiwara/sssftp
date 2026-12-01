@@ -12,8 +12,11 @@ import (
 )
 
 const (
-	// readWindow is how much data behind the newest byte read stays buffered,
-	// to serve requests that arrive slightly out of order.
+	// readWindow is how much data behind the newest byte read stays
+	// buffered, to serve requests that arrive out of order. It is what
+	// clients need that send many requests at once: about 2 MiB for
+	// rclone, 3 MiB for paramiko, and close to 4 MiB for OpenSSH asked
+	// for requests larger than the server answers whole.
 	readWindow = 4 * 1024 * 1024
 	// readSkipLimit is how far ahead of the stream a request may be before
 	// the stream is restarted at the requested offset instead of read through.
@@ -21,6 +24,15 @@ const (
 	// readBehind is how far before the requested offset a new stream starts.
 	// The first request to arrive is often not the one with the lowest offset.
 	readBehind = 512 * 1024
+	// readSlack is the room in the buffer beyond the window, for the
+	// request being served. pkg/sftp answers at most 32 KiB at once.
+	readSlack = 64 * 1024
+	// readInitialBuffer is the size the buffer of an open file starts
+	// with. It doubles as the file is read, up to maxReadBuffer.
+	readInitialBuffer = 64 * 1024
+	// maxReadBuffer is the size the buffer of an open file grows to, for
+	// requests of up to readSlack bytes.
+	maxReadBuffer = readWindow + readSlack
 )
 
 // reader serves the reads of one SFTP file handle from an S3 object.
@@ -29,28 +41,34 @@ const (
 // exactly, sequential. reader keeps one streaming GetObject open and a window
 // of recently read data, so those requests do not each cost a request to S3.
 // A request outside the window restarts the stream at its offset.
+//
+// The window is a ring: the newest data overwrites the oldest, so nothing
+// is moved and the buffer is no larger than the window and one request.
 type reader struct {
 	ctx    context.Context
 	client getObjectAPI
 	bucket string
 	key    string
 	size   int64
-	// onClose is called once with the number of bytes served and the
-	// first error a read failed with.
-	onClose func(read int64, err error)
+	// onClose is called once with the number of bytes served, the number
+	// of streams that took, and the first error a read failed with.
+	onClose func(read int64, streams int, err error)
 	// act, if set, is told when a read is being served.
 	act *activity
 
 	mu       sync.Mutex
-	body     io.ReadCloser // stream positioned at bufStart+len(buf)
-	buf      []byte        // data of the object starting at bufStart
+	body     io.ReadCloser // stream positioned at bufStart+held
+	buf      []byte        // ring holding data of the object from bufStart
+	head     int           // index in buf of the byte at bufStart
+	held     int           // bytes of the object in buf
 	bufStart int64
 	served   int64
+	streams  int // streams opened: GetObject calls
 	firstErr error
 	closed   bool
 }
 
-func newReader(ctx context.Context, client getObjectAPI, bucket, key string, size int64, onClose func(int64, error)) *reader {
+func newReader(ctx context.Context, client getObjectAPI, bucket, key string, size int64, onClose func(int64, int, error)) *reader {
 	return &reader{ctx: ctx, client: client, bucket: bucket, key: key, size: size, onClose: onClose}
 }
 
@@ -66,25 +84,21 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 		return 0, io.EOF
 	}
 	end := min(off+int64(len(p)), r.size)
-	streamPos := r.bufStart + int64(len(r.buf))
+	streamPos := r.bufStart + int64(r.held)
 	if r.body == nil || off < r.bufStart || off > streamPos+readSkipLimit {
-		streamPos = max(0, off-readBehind)
-		if err := r.restart(streamPos); err != nil {
+		if err := r.restart(max(0, off-readBehind)); err != nil {
 			r.failed(err)
 			return 0, err
 		}
 	}
-	if need := end - streamPos; need > 0 {
-		if err := r.fill(int(need), off); err != nil {
-			r.reset()
-			err = sftpError(err)
-			r.failed(err)
-			return 0, err
-		}
+	if err := r.fill(off, end); err != nil {
+		r.reset()
+		err = sftpError(err)
+		r.failed(err)
+		return 0, err
 	}
-	n := copy(p, r.buf[off-r.bufStart:end-r.bufStart])
+	n := r.copyOut(p[:end-off], off)
 	r.served += int64(n)
-	r.trim()
 	if end == r.size && n < len(p) {
 		return n, io.EOF
 	}
@@ -107,9 +121,10 @@ func (r *reader) TransferError(err error) {
 	r.failed(fmt.Errorf("download interrupted: %w", errors.Join(sftp.ErrSSHFxConnectionLost, err)))
 }
 
-// restart opens a new stream at off and drops the buffer.
+// restart opens a new stream at off and drops what is buffered.
 func (r *reader) restart(off int64) error {
 	r.reset()
+	r.streams++
 	out, err := r.client.GetObject(r.ctx, &s3.GetObjectInput{
 		Bucket: &r.bucket,
 		Key:    &r.key,
@@ -123,61 +138,69 @@ func (r *reader) restart(off int64) error {
 	return nil
 }
 
-// readSlack is the room in the buffer beyond what trimming and skipping
-// leave in it, for the request being served.
-const readSlack = 1024 * 1024
-
-// maxReadBuffer is the size the buffer of an open file is made with, and
-// stays at for requests of up to readSlack bytes: the window, a skip
-// ahead, and the request.
-const maxReadBuffer = readWindow + readSkipLimit + readSlack
-
-// fill reads n more bytes from the stream into the buffer, for a request
-// that starts at offset off of the object.
-func (r *reader) fill(n int, off int64) error {
-	cur := len(r.buf)
-	if cap(r.buf)-cur < n && cur > readWindow {
-		// Make room first by dropping all but the window: a request that
-		// skips ahead reads more at once than the buffer has room for
-		// behind what it already holds. Nothing the request itself is
-		// served from is dropped.
-		if n := min(cur-readWindow, int(off-r.bufStart)); n > 0 {
-			r.drop(n)
-			cur = len(r.buf)
+// fill reads the stream on until the buffer holds the object up to end,
+// for a request that starts at offset off, which is not before what the
+// buffer holds.
+func (r *reader) fill(off, end int64) error {
+	streamPos := r.bufStart + int64(r.held)
+	if end <= streamPos {
+		return nil
+	}
+	// The buffer has to hold the request whole, and holds the window
+	// before it if it can. It is no larger than the object.
+	limit := int(min(r.size, readWindow+max(readSlack, end-off)))
+	if skip := end - streamPos - int64(limit); skip > 0 {
+		// The request is further ahead than the buffer is large: what
+		// would not stay in it is read and thrown away.
+		n, err := io.CopyN(io.Discard, r.body, skip)
+		r.head, r.held = 0, 0
+		r.bufStart = streamPos + n
+		if err != nil {
+			return err
+		}
+		streamPos = r.bufStart
+	}
+	need := int(end - streamPos)
+	if r.held+need > len(r.buf) && len(r.buf) < limit {
+		r.grow(min(limit, max(r.held+need, 2*len(r.buf), readInitialBuffer)))
+	}
+	if over := r.held + need - len(r.buf); over > 0 {
+		// The newest data takes the place of the oldest. None of that is
+		// part of the request: the buffer is at least as large as it.
+		r.head = (r.head + over) % len(r.buf)
+		r.held -= over
+		r.bufStart += int64(over)
+	}
+	for need > 0 {
+		// the free part of the ring up to its end, then from its start
+		at := (r.head + r.held) % len(r.buf)
+		n, err := io.ReadFull(r.body, r.buf[at:min(at+need, len(r.buf))])
+		r.held += n
+		need -= n
+		if err != nil {
+			return err
 		}
 	}
-	if cap(r.buf)-cur < n {
-		// One buffer serves the whole file: room is made in it instead of
-		// a new one being made, which at a few megabytes for every few
-		// megabytes read was most of the memory of a download. It is no
-		// larger than the rest of the object, and grows past
-		// maxReadBuffer only for a single request larger than readSlack.
-		rest := r.size - r.bufStart
-		size := max(cur+n, int(min(rest, maxReadBuffer)))
-		grown := make([]byte, cur, size)
-		copy(grown, r.buf)
-		r.buf = grown
-	}
-	r.buf = r.buf[:cur+n]
-	read, err := io.ReadFull(r.body, r.buf[cur:])
-	r.buf = r.buf[:cur+read]
-	return err
+	return nil
 }
 
-// trim drops old data once the buffer holds more than twice the window. It
-// moves what is kept to the front of the same buffer.
-func (r *reader) trim() {
-	if len(r.buf) > 2*readWindow {
-		r.drop(len(r.buf) - readWindow)
-	}
+// grow replaces the buffer with one of the given size, which is not less
+// than what it holds.
+func (r *reader) grow(size int) {
+	grown := make([]byte, size)
+	r.copyOut(grown[:r.held], r.bufStart)
+	r.buf, r.head = grown, 0
 }
 
-// drop removes the first n bytes of the buffer, moving the rest to its
-// front.
-func (r *reader) drop(n int) {
-	kept := copy(r.buf, r.buf[n:])
-	r.buf = r.buf[:kept]
-	r.bufStart += int64(n)
+// copyOut copies the data of the object at offset off, which the buffer
+// holds, to p.
+func (r *reader) copyOut(p []byte, off int64) int {
+	if len(p) == 0 {
+		return 0
+	}
+	at := (r.head + int(off-r.bufStart)) % len(r.buf)
+	n := copy(p, r.buf[at:])
+	return n + copy(p[n:], r.buf)
 }
 
 func (r *reader) reset() {
@@ -186,7 +209,7 @@ func (r *reader) reset() {
 		r.body = nil
 	}
 	// the buffer is kept for the next stream
-	r.buf = r.buf[:0]
+	r.head, r.held = 0, 0
 	r.bufStart = 0
 }
 
@@ -202,7 +225,7 @@ func (r *reader) Close() error {
 	r.reset()
 	r.buf = nil
 	if r.onClose != nil {
-		r.onClose(r.served, r.firstErr)
+		r.onClose(r.served, r.streams, r.firstErr)
 	}
 	return nil
 }

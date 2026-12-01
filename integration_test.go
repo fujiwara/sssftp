@@ -745,6 +745,9 @@ func TestObserver(t *testing.T) {
 	if op := one(sssftp.OpRead, file); op.Bytes != int64(len(data)) || op.Err != nil {
 		t.Errorf("read: bytes=%d err=%v", op.Bytes, op.Err)
 	}
+	if op := one(sssftp.OpRead, file); op.Streams != 1 {
+		t.Errorf("the read took %d streams, want 1", op.Streams)
+	}
 	if op := one(sssftp.OpRename, file); op.Target != moved || op.Err != nil {
 		t.Errorf("rename: target=%q err=%v", op.Target, op.Err)
 	}

@@ -1,6 +1,6 @@
 # 0029: One read buffer per open file
 
-- Status: Accepted
+- Status: Superseded by 0036 in how the buffer is kept and how large it is; one buffer for as long as the file is open stands
 - Date: 2026-12-01
 
 ## Context

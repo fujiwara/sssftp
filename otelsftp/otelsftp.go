@@ -46,6 +46,7 @@ const (
 	keyPath      = attribute.Key("sssftp.path")
 	keyTarget    = attribute.Key("sssftp.target")
 	keyBytes     = attribute.Key("sssftp.bytes")
+	keyStreams   = attribute.Key("sssftp.streams")
 )
 
 type config struct {
@@ -79,6 +80,7 @@ type Observer struct {
 	activeOperations metric.Int64UpDownCounter
 	duration         metric.Float64Histogram
 	bytes            metric.Int64Counter
+	readStreams      metric.Int64Counter
 }
 
 var _ sssftp.Observer = (*Observer)(nil)
@@ -127,6 +129,11 @@ func NewObserver(opts ...Option) (*Observer, error) {
 	if o.bytes, err = meter.Int64Counter("sssftp.transfer.bytes",
 		metric.WithDescription("Bytes read from or written to files, counted when the file is closed."),
 		metric.WithUnit("By")); err != nil {
+		return nil, err
+	}
+	if o.readStreams, err = meter.Int64Counter("sssftp.read.streams",
+		metric.WithDescription("Streams that reads of files took from the storage service (GetObject calls), counted when the file is closed. A file read from start to end takes one."),
+		metric.WithUnit("{stream}")); err != nil {
 		return nil, err
 	}
 	return o, nil
@@ -183,7 +190,8 @@ func (o *Observer) OperationStarted(ctx context.Context, op *sssftp.Operation) (
 		switch op.Name {
 		case sssftp.OpRead:
 			o.bytes.Add(ctx, res.Bytes, metric.WithAttributes(keyDirection.String("read")))
-			span.SetAttributes(keyBytes.Int64(res.Bytes))
+			o.readStreams.Add(ctx, int64(res.Streams))
+			span.SetAttributes(keyBytes.Int64(res.Bytes), keyStreams.Int(res.Streams))
 		case sssftp.OpWrite:
 			o.bytes.Add(ctx, res.Bytes, metric.WithAttributes(keyDirection.String("write")))
 			span.SetAttributes(keyBytes.Int64(res.Bytes))
