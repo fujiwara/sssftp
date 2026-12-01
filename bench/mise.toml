@@ -1,0 +1,9 @@
+# Tools only the load test needs (see run.sh). Scoped to bench/ so it
+# does not affect the rest of the repository.
+[settings]
+# a release withdrawn or tampered with is usually found within days
+minimum_release_age = "7d"
+
+[tools]
+# the server sssftp is compared with (SERVER=sftpgo)
+"github:drakkan/sftpgo" = "2.7.6"

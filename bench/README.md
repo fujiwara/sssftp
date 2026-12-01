@@ -13,6 +13,7 @@ $ IDLE_CASES="5000" ./bench/run.sh       # connections that log in and do nothin
 $ CHURN_CASES="50:100:64" ./bench/run.sh # workers:connections of each:KiB per file
 $ GATEWAY_FLAGS="-idle-timeout 0" ./bench/run.sh    # extra flags for the gateway
 $ GATEWAY_ENV="GOGC=400" ./bench/run.sh  # environment of the gateway
+$ SERVER=sftpgo ./bench/run.sh           # SFTPGo in place of sssftp
 ```
 
 A flag that limits connections, such as `-max-connections`, needs cases
@@ -34,7 +35,11 @@ gateway started for that phase:
    left, read and thrown away.
 3. The time from the first transfer starting to the last one ending gives
    the throughput. The peak resident set size of the gateway process
-   (`VmHWM` in `/proc/<pid>/status`) gives the memory.
+   (`VmHWM` in `/proc/<pid>/status`) gives the memory. The report also
+   has the processor time the gateway used for the transfers, which the
+   load program reads from `/proc` when they start and end, and the
+   most it held in files it had deleted and kept open, which a server
+   that passes transfers through temporary files uses in place of memory.
 
 Uploads are sent with several writes in flight at once, as OpenSSH sends
 them, so the gateway reorders them.
@@ -50,6 +55,30 @@ of its garbage collections, which the gateway prints with
 `GODEBUG=gctrace=1`.
 
 A list of cases set to the empty string is left out.
+
+## Comparing with SFTPGo
+
+`SERVER=sftpgo` runs the same cases against
+[SFTPGo](https://github.com/drakkan/sftpgo) with its S3 backend, in the
+version of `bench/mise.toml`, in place of sssftp: the same machine,
+backend, load program, user name and password. It runs in portable mode
+with one user whose files are the bucket of the load, bound to the
+loopback interface and without its limit of 20 connections from an
+address, with its defaults otherwise. `GATEWAY_FLAGS` are then
+flags of `sftpgo portable`, such as `--s3-upload-part-size 8`.
+
+What to keep in mind when reading the two reports side by side:
+
+- SFTPGo passes every transfer through a temporary file in the user's
+  directory, so part of what sssftp holds in memory it holds on disk, and
+  in the page cache. The column of temporary files is there for that. It
+  is sampled ten times a second, so for transfers of a second or two it
+  is less than what was held.
+- The defaults differ: SFTPGo sends parts of 5 MiB, sssftp parts of
+  8 MiB, both two at a time.
+- A login costs each server something else, since SFTPGo checks a
+  password it has hashed. Cases of connections that come and go compare
+  that, not transfers.
 
 ## What it does not show
 
