@@ -2,6 +2,7 @@ package sssftp
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"net/http"
 	"time"
@@ -42,6 +43,11 @@ func (st s3Settings) apply(opts *s3.Options) {
 	}
 	if st.stallTimeout > 0 {
 		opts.HTTPClient = awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+			// One request per connection at a time. With HTTP/2 several
+			// requests share a connection, and the bytes of one would
+			// hide the stall of another.
+			tr.ForceAttemptHTTP2 = false
+			tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 			dial := tr.DialContext
 			if dial == nil {
 				dial = (&net.Dialer{}).DialContext
@@ -61,7 +67,8 @@ func (st s3Settings) apply(opts *s3.Options) {
 }
 
 // stallConn is a connection that fails a read or a write when no byte has
-// moved on it, in either direction, for its timeout.
+// moved on it, in either direction, for its timeout. It must carry one
+// request at a time, which is why the transport does not use HTTP/2.
 //
 // It is what notices a transfer that has stalled: a call with a body, or a
 // download, cannot have a deadline for the whole of it, since it takes as

@@ -2,14 +2,19 @@ package sssftp
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/pkg/sftp"
@@ -163,6 +168,84 @@ func TestStallTimeout(t *testing.T) {
 			t.Errorf("the download gave %d bytes and %v, want %d and no error", n, err, size)
 		}
 	})
+}
+
+// Over TLS, where the HTTP client would otherwise use HTTP/2 and share one
+// connection between requests, a stalled request is still noticed while
+// another one keeps moving.
+func TestStallTimeoutWithConcurrentRequestsOverTLS(t *testing.T) {
+	release := make(chan struct{})
+	var protocols sync.Map
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protocols.Store(r.Proto, true)
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusOK)
+		w.Write(make([]byte, 10))
+		w.(http.Flusher).Flush()
+		if strings.HasSuffix(r.URL.Path, "/stalled") {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		// a body that keeps coming for longer than the stall timeout
+		for range 99 {
+			time.Sleep(15 * time.Millisecond)
+			w.Write(make([]byte, 10))
+			w.(http.Flusher).Flush()
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	client := newS3Client(&Session{
+		Endpoint:     srv.URL,
+		UsePathStyle: true,
+		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
+	}, s3Settings{stallTimeout: 400 * time.Millisecond, maxAttempts: 1, configure: func(o *s3.Options) {
+		// trust the test server, keeping the transport the settings made
+		o.HTTPClient = o.HTTPClient.(*awshttp.BuildableClient).WithTransportOptions(func(tr *http.Transport) {
+			tr.TLSClientConfig = &tls.Config{RootCAs: roots}
+		})
+	}})
+	get := func(key string) (int, error) {
+		out, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: new("bucket"), Key: &key})
+		if err != nil {
+			return 0, err
+		}
+		defer out.Body.Close()
+		got, err := io.ReadAll(out.Body)
+		return len(got), err
+	}
+
+	type result struct {
+		n   int
+		err error
+	}
+	moving, stalled := make(chan result, 1), make(chan result, 1)
+	go func() { n, err := get("moving"); moving <- result{n, err} }()
+	go func() { n, err := get("stalled"); stalled <- result{n, err} }()
+
+	select {
+	case res := <-stalled:
+		if res.err == nil {
+			t.Errorf("the stalled download succeeded with %d bytes", res.n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stalled download was not ended while another request was moving")
+	}
+	if res := <-moving; res.err != nil || res.n != 1000 {
+		t.Errorf("the moving download gave %d bytes and %v, want 1000 and no error", res.n, res.err)
+	}
+	if _, ok := protocols.Load("HTTP/2.0"); ok {
+		t.Error("a request was made over HTTP/2, where requests share a connection")
+	}
 }
 
 // A request that S3 takes long to answer is not a stall as long as the

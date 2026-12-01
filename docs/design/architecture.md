@@ -150,7 +150,7 @@ The calls that move a file, and the two that S3 works on for as long as the obje
 
 A call that times out is attempted again like any other failure, within the attempts allowed. A download is the exception: once its body is being read, a stall fails the read of the client, which can ask again.
 
-The stall timeout is implemented in the connections of the HTTP client that the gateway gives the SDK. It has no effect when `ConfigureS3` replaces that client. See [ADR 0027](../ADR/0027-timeouts-of-s3-calls.md).
+The stall timeout is implemented in the connections of the HTTP client that the gateway gives the SDK, which for that reason speaks HTTP/1.1 only: with HTTP/2 several requests share a connection, and the bytes of one would hide the stall of another. It has no effect when `ConfigureS3` replaces that client. See [ADR 0027](../ADR/0027-timeouts-of-s3-calls.md).
 
 The reference server has `-s3-timeout`, `-s3-stall-timeout` and `-s3-max-attempts`.
 

@@ -22,6 +22,7 @@ Make the number of attempts a setting (`S3MaxAttempts`), with the SDK's default.
 - A storage service that stops answering is noticed within the timeouts, and the session goes on to its next request.
 - A slow client is not cut off: as long as it sends or takes data, bytes move.
 - A request that the storage service works on in silence for longer than the stall timeout fails, and is attempted again, which for the completion of an upload repeats the work. The timeout must be longer than the slowest such request. Amazon S3 sends whitespace while it works on these; other services may not.
+- The gateway speaks HTTP/1.1 to S3, not HTTP/2: a connection must carry one request at a time for the time since its last byte to say anything about that request. Each concurrent call has a connection of its own.
 - The stall timeout also closes a connection to S3 that sits unused for that long, which the HTTP client would do sooner by itself.
 - An embedding program that sets its own HTTP client in `ConfigureS3` loses the stall timeout and has to provide for it.
 - A download that stalls fails the client's read after the timeout. It is not resumed by the gateway.
