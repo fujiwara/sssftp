@@ -23,9 +23,12 @@ mkdir -p "$WORK/backend/load" "$WORK/keys"
 ACCESS_KEY=SSSFTPLOADKEY0000000
 SECRET_KEY=sssftploadsecret00000000000000000000000k
 
+# versitygw from the repository's mise.toml, jq from the client run's
 mise trust --quiet 2>/dev/null || true
+mise --cd clients trust --quiet 2>/dev/null || true
 mise install --quiet
-eval "$(mise env --shell bash)"
+mise --cd clients install --quiet
+eval "$(mise --cd clients env --shell bash)"
 
 echo "==> building"
 go build -o "$WORK/sssftp" ./cmd/sssftp
@@ -72,15 +75,19 @@ peak_mib() { awk '/^VmHWM:/ { printf "%d", $2 / 1024 }' "/proc/$gateway_pid/stat
 
 # One phase: a fresh gateway, the transfers, and what they cost.
 phase() { # MODE CONNECTIONS MIB
-    local mode=$1 conns=$2 mib=$3 out idle
+    local mode=$1 conns=$2 mib=$3 out idle seconds rate peak
     start_gateway
     idle=$(peak_mib)
     out=$("$WORK/load" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
         -host-key "$WORK/keys/host_key.pub" -dir /load/case -connections "$conns" \
         -size $((mib * 1024 * 1024)) -mode "$mode")
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$conns" "$mib" \
-        "$(jq -r '.seconds * 10 | round / 10' <<<"$out")" \
-        "$(jq -r '.mib_per_second | round' <<<"$out")" "$idle" "$(peak_mib)" >> "$WORK/results.tsv"
+    # each on a line of its own, so that a failure ends the run and no row
+    # is written with a figure missing
+    seconds=$(jq -er '.seconds * 10 | round / 10' <<<"$out")
+    rate=$(jq -er '.mib_per_second | round' <<<"$out")
+    peak=$(peak_mib)
+    [ -n "$idle" ] && [ -n "$peak" ] || { echo "could not read the memory of the gateway" >&2; exit 1; }
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$conns" "$mib" "$seconds" "$rate" "$idle" "$peak" >> "$WORK/results.tsv"
     stop_gateway
 }
 

@@ -75,7 +75,7 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 		}
 	}
 	if need := end - streamPos; need > 0 {
-		if err := r.fill(int(need)); err != nil {
+		if err := r.fill(int(need), off); err != nil {
 			r.reset()
 			err = sftpError(err)
 			r.failed(err)
@@ -123,20 +123,37 @@ func (r *reader) restart(off int64) error {
 	return nil
 }
 
-// readSlack is the room in the buffer beyond twice the window, for the
-// requests served between two trims.
+// readSlack is the room in the buffer beyond what trimming and skipping
+// leave in it, for the request being served.
 const readSlack = 1024 * 1024
 
-// fill reads n more bytes from the stream into the buffer.
-func (r *reader) fill(n int) error {
+// maxReadBuffer is the size the buffer of an open file is made with, and
+// stays at for requests of up to readSlack bytes: the window, a skip
+// ahead, and the request.
+const maxReadBuffer = readWindow + readSkipLimit + readSlack
+
+// fill reads n more bytes from the stream into the buffer, for a request
+// that starts at offset off of the object.
+func (r *reader) fill(n int, off int64) error {
 	cur := len(r.buf)
+	if cap(r.buf)-cur < n && cur > readWindow {
+		// Make room first by dropping all but the window: a request that
+		// skips ahead reads more at once than the buffer has room for
+		// behind what it already holds. Nothing the request itself is
+		// served from is dropped.
+		if n := min(cur-readWindow, int(off-r.bufStart)); n > 0 {
+			r.drop(n)
+			cur = len(r.buf)
+		}
+	}
 	if cap(r.buf)-cur < n {
-		// One buffer serves the whole file: trim makes room in it
-		// instead of a new one being made, which at a few megabytes for
-		// every few megabytes read was most of the memory of a download.
-		// It is no larger than the rest of the object.
+		// One buffer serves the whole file: room is made in it instead of
+		// a new one being made, which at a few megabytes for every few
+		// megabytes read was most of the memory of a download. It is no
+		// larger than the rest of the object, and grows past
+		// maxReadBuffer only for a single request larger than readSlack.
 		rest := r.size - r.bufStart
-		size := max(cur+n, int(min(rest, 2*readWindow+readSlack)))
+		size := max(cur+n, int(min(rest, maxReadBuffer)))
 		grown := make([]byte, cur, size)
 		copy(grown, r.buf)
 		r.buf = grown
@@ -150,13 +167,17 @@ func (r *reader) fill(n int) error {
 // trim drops old data once the buffer holds more than twice the window. It
 // moves what is kept to the front of the same buffer.
 func (r *reader) trim() {
-	if len(r.buf) <= 2*readWindow {
-		return
+	if len(r.buf) > 2*readWindow {
+		r.drop(len(r.buf) - readWindow)
 	}
-	drop := len(r.buf) - readWindow
-	copy(r.buf, r.buf[drop:])
-	r.buf = r.buf[:readWindow]
-	r.bufStart += int64(drop)
+}
+
+// drop removes the first n bytes of the buffer, moving the rest to its
+// front.
+func (r *reader) drop(n int) {
+	kept := copy(r.buf, r.buf[n:])
+	r.buf = r.buf[:kept]
+	r.bufStart += int64(n)
 }
 
 func (r *reader) reset() {

@@ -47,7 +47,7 @@ libraries use. So the bound of the design is not a bound of the process.
 For an instance that serves large uploads, plan about 65 MiB per upload
 that can run at once.
 
-**A download costs about 20 MiB**, and 26 MiB for the single fast one. The gateway itself keeps a window of at most 9 MiB of the file.
+**A download costs about 20 MiB**, and 26 MiB for the single fast one. Of that, the gateway's own buffer for the file is 9 MiB.
 
 **Without a limit on connections, memory has no limit.** A hundred uploads
 at once took 2.1 GiB. `MaxConnections` is what bounds it

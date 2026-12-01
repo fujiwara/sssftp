@@ -11,7 +11,7 @@ $ CASES="10:64 100:8" ./bench/run.sh                    # connections:MiB per fi
 $ GATEWAY_FLAGS="-max-connections 20" ./bench/run.sh    # extra flags for the gateway
 ```
 
-It needs mise and Go, and disk space for the largest case (connections ×
+It needs mise (for versitygw and jq) and Go, and disk space for the largest case (connections ×
 file size, 1.6 GiB by default). The report is `bench/work/report.md`.
 
 ## What a run does
