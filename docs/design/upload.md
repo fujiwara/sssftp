@@ -32,18 +32,36 @@ A file that never fills one part is sent with a single PutObject on close, witho
 
 ## Part size
 
-The part size is 8 MiB. S3 allows 10,000 parts per upload, so the largest file is 80,000 MiB (about 78 GiB). A write beyond that fails.
+Every part has 8 MiB by default. S3 allows 10,000 parts per upload, so the largest file is then 80,000 MiB (about 78 GiB). A write beyond the last part fails.
+
+The embedding program can decide the size of each part with `Server.PartSize`, a function from the part number to a size. The size of a file is not known when its upload starts, so the way to allow larger files without making every upload expensive is to grow the parts as an upload goes on:
+
+```go
+// 8 MiB for the first 1,000 parts of a file (about 7.8 GiB), 64 MiB for
+// the next 4,000 (250 GiB), 512 MiB after that: files of up to about
+// 2.7 TiB.
+srv.PartSize, err = sssftp.SteppedPartSize(8<<20,
+    sssftp.PartSizeStep{FromPart: 1001, Size: 64 << 20},
+    sssftp.PartSizeStep{FromPart: 5001, Size: 512 << 20},
+)
+```
+
+`MaxUploadSize` tells the largest file a `PartSizer` allows.
+
+Sizes must be within what S3 accepts for a part, from 5 MiB to 5 GiB. `SteppedPartSize` refuses others when it is called, and an upload fails at the part for which a `PartSizer` returns one.
+
+The price of larger parts is memory, since parts are held in memory while they are filled and uploaded (below). With the example above an upload uses about 40 MiB until the file passes 7.8 GiB, about 200 MiB until it passes 258 GiB, and about 1.5 GiB after that. See [ADR 0026](../ADR/0026-part-size-decided-by-the-embedding-program.md).
 
 ## Memory bound and backpressure
 
 Memory per open file is bounded by:
 
-- the part buffers being filled or uploaded (part size × upload concurrency), and
+- the part buffers being filled or uploaded (part size × (upload concurrency + 1)), and
 - the reorder buffer limit.
 
 When all upload slots are busy, `WriteAt` blocks until one frees up. The SFTP client then slows down through the normal SSH flow control.
 
-Both limits are `Server` settings. The defaults are an upload concurrency of 2 and a reorder buffer of 16 MiB, which bounds one upload at about 40 MiB: the part being filled, two parts being uploaded, and the reorder buffer. See [ADR 0014](../ADR/0014-upload-buffer-defaults.md).
+Both limits are `Server` settings. The defaults are an upload concurrency of 2 and a reorder buffer of 16 MiB, which with parts of 8 MiB bounds one upload at about 40 MiB: the part being filled, two parts being uploaded, and the reorder buffer. See [ADR 0014](../ADR/0014-upload-buffer-defaults.md).
 
 ## Unsupported write patterns
 
