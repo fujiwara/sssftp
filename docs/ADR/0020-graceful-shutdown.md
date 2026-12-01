@@ -27,3 +27,4 @@ Canceling the context of `Serve` still closes everything at once.
 - A request without an open handle, such as a rename or the stat of a path, can be cut off when the shutdown begins.
 - The moment between the last close and the connection's end is a fixed delay, because the SFTP library gives no signal when a reply has been written. A client slower than that to receive the reply could still miss it.
 - An upload that does not finish within the timeout is aborted, as before.
+- After the timeout, the process can take longer to end than the timeout says: aborting an interrupted multipart upload is worth waiting for, since its parts would otherwise stay in S3, and is given up to 30 seconds per upload when the storage service does not answer.

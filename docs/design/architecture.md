@@ -90,7 +90,7 @@ Memory use of the gateway is bounded by `MaxConnections` times the memory of the
 3. It closes each other connection once the client has closed what it had open and has been sent the reply. Until then the client can go on with those files, but opening another file or directory is refused.
 4. When `ctx` is done, it closes the connections that are left and cancels what they are waiting for in S3, which aborts their uploads, and returns the error of `ctx`.
 
-`Serve` returns `ErrServerClosed` once every connection has ended.
+`Serve` returns `ErrServerClosed` once every connection has ended. After a deadline that can be later than the return of `Shutdown`: a connection that was cut off still aborts its multipart uploads, so that their parts are not left in S3, and gives each abort up to 30 seconds when the storage service does not answer.
 
 A connection gets time for the transfers in progress and nothing more: a client that would have gone on to its next file finds the connection closed and has to connect again, which behind a load balancer takes it to another instance.
 

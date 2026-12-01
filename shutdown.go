@@ -217,7 +217,10 @@ func (s *shutdownState) connCount() int {
 // connection closed.
 //
 // After Shutdown, Serve returns ErrServerClosed and the Server cannot be
-// used again.
+// used again. Serve returns once every connection has ended, which after
+// the deadline of ctx can be later than Shutdown: a connection that was cut
+// off still aborts its multipart uploads, and waits up to 30 seconds for
+// the storage service to answer each.
 func (s *Server) Shutdown(ctx context.Context) error {
 	st := &s.shutdown
 	st.mu.Lock()
