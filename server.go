@@ -160,8 +160,9 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 // When ctx is canceled, Serve closes l and all connections, waits for them
 // to finish, and returns nil.
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
-	cfg, err := s.sshConfig(ctx)
-	if err != nil {
+	// Each connection gets a configuration of its own; this one is made
+	// to report a misconfigured Server before listening.
+	if _, err := s.sshConfig(ctx); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -179,11 +180,11 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 			}
 			return err
 		}
-		wg.Go(func() { s.serveConn(ctx, conn, cfg) })
+		wg.Go(func() { s.serveConn(ctx, conn) })
 	}
 }
 
-func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConfig) {
+func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { nc.Close() })
@@ -208,6 +209,23 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 	// behalf, before NewServerConn returns.
 	var user string
 	var publicKeyTried bool
+	// A connection that does not complete the handshake in time is
+	// closed, so that it does not hold a slot of MaxConnections. The
+	// authenticators get the same deadline through their context: a
+	// stalled one must not keep the connection either.
+	handshakeTimeout := s.HandshakeTimeout
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = DefaultHandshakeTimeout
+	}
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancelHandshake()
+	stopHandshakeTimeout := context.AfterFunc(handshakeCtx, func() { nc.Close() })
+	defer stopHandshakeTimeout()
+	cfg, err := s.sshConfig(handshakeCtx)
+	if err != nil {
+		logger.ErrorContext(ctx, "invalid server configuration", "error", err)
+		return
+	}
 	connCfg := *cfg
 	if lookup := cfg.PublicKeyCallback; lookup != nil {
 		// Not every failure reaches AuthLogCallback: the handshake ends at
@@ -229,15 +247,14 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 			limiter.Record(ctx, &AuthRequest{User: meta.User(), RemoteAddr: nc.RemoteAddr()}, false)
 		}
 	}
-	// A connection that does not complete the handshake in time is
-	// closed, so that it does not hold a slot of MaxConnections.
-	handshakeTimeout := s.HandshakeTimeout
-	if handshakeTimeout <= 0 {
-		handshakeTimeout = DefaultHandshakeTimeout
-	}
-	nc.SetDeadline(time.Now().Add(handshakeTimeout))
 	conn, chans, reqs, err := ssh.NewServerConn(nc, &connCfg)
-	nc.SetDeadline(time.Time{})
+	// Stopped before the handshake context is canceled, which would
+	// otherwise close the connection that has just logged in.
+	if !stopHandshakeTimeout() && err == nil {
+		// the timeout fired as the handshake completed
+		conn.Close()
+		return
+	}
 	if err != nil {
 		logger.DebugContext(ctx, "ssh handshake failed", "error", err)
 		// A client may offer several keys before the right one, so
@@ -286,12 +303,12 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 		uploadCfg: s.uploadConfig(),
 		emit:      emit,
 		logger:    logger.With("user", user),
+		home:      cleanPath(sess.HomeDirectory),
 	}
 	if s.IdleTimeout > 0 {
 		h.act = newActivity()
 		go s.closeWhenIdle(ctx, logger.With("user", user), nc, h.act)
 	}
-	home := cleanPath(sess.HomeDirectory)
 
 	go ssh.DiscardRequests(reqs)
 	var wg sync.WaitGroup
@@ -306,7 +323,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 			logger.DebugContext(ctx, "failed to accept channel", "error", err)
 			continue
 		}
-		wg.Go(func() { s.serveSession(ctx, logger, ch, chReqs, h, home) })
+		wg.Go(func() { s.serveSession(ctx, logger, ch, chReqs, h) })
 	}
 }
 
@@ -332,7 +349,7 @@ func (s *Server) closeWhenIdle(ctx context.Context, logger *slog.Logger, nc net.
 }
 
 // serveSession serves one session channel. Only the sftp subsystem is allowed.
-func (s *Server) serveSession(ctx context.Context, logger *slog.Logger, ch ssh.Channel, reqs <-chan *ssh.Request, h *handler, home string) {
+func (s *Server) serveSession(ctx context.Context, logger *slog.Logger, ch ssh.Channel, reqs <-chan *ssh.Request, h *handler) {
 	defer ch.Close()
 	for req := range reqs {
 		if req.Type != "subsystem" || !isSFTPSubsystem(req.Payload) {
@@ -345,7 +362,7 @@ func (s *Server) serveSession(ctx context.Context, logger *slog.Logger, ch ssh.C
 			req.Reply(true, nil)
 		}
 		go ssh.DiscardRequests(reqs)
-		srv := sftp.NewRequestServer(ch, h.handlers(), sftp.WithStartDirectory(home))
+		srv := sftp.NewRequestServer(ch, h.handlers(), sftp.WithStartDirectory(h.home))
 		status := uint32(0)
 		if err := srv.Serve(); err != nil && !errors.Is(err, io.EOF) {
 			logger.DebugContext(ctx, "sftp session ended", "error", err)

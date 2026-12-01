@@ -2,7 +2,6 @@ package sssftp
 
 import (
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -63,14 +62,18 @@ func (l *connLimits) releaseUser(user string) {
 // activity tells whether a connection is idle: nothing is being served,
 // and nothing has been for some time. A nil *activity records nothing.
 type activity struct {
-	busy atomic.Int64 // requests being served
-	last atomic.Int64 // when the last one began or ended, in Unix nanoseconds
-	now  func() time.Time
+	now func() time.Time
+
+	// One lock for both fields: read apart, a request that starts between
+	// the two reads would look like a long idle time.
+	mu   sync.Mutex
+	busy int       // requests being served
+	last time.Time // when the last one began or ended
 }
 
 func newActivity() *activity {
 	a := &activity{now: time.Now}
-	a.last.Store(a.now().UnixNano())
+	a.last = a.now()
 	return a
 }
 
@@ -81,19 +84,25 @@ func (a *activity) begin() (end func()) {
 	if a == nil {
 		return func() {}
 	}
-	a.busy.Add(1)
-	a.last.Store(a.now().UnixNano())
+	a.mu.Lock()
+	a.busy++
+	a.last = a.now()
+	a.mu.Unlock()
 	return func() {
-		a.last.Store(a.now().UnixNano())
-		a.busy.Add(-1)
+		a.mu.Lock()
+		a.last = a.now()
+		a.busy--
+		a.mu.Unlock()
 	}
 }
 
 // idleFor returns how long nothing has been served, or zero while
 // something is.
 func (a *activity) idleFor() time.Duration {
-	if a.busy.Load() > 0 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.busy > 0 {
 		return 0
 	}
-	return a.now().Sub(time.Unix(0, a.last.Load()))
+	return a.now().Sub(a.last)
 }

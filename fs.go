@@ -33,6 +33,8 @@ type handler struct {
 	// act, if set, is told when a request is being served, for the idle
 	// timeout.
 	act *activity
+	// home is the directory relative paths start at.
+	home string
 
 	// uploads are the files being written on this connection. Their
 	// objects do not exist in S3 until they are closed, but clients stat a
@@ -82,7 +84,7 @@ var (
 	_ sftp.FileReader           = (*handler)(nil)
 	_ sftp.FileWriter           = (*handler)(nil)
 	_ sftp.PosixRenameFileCmder = (*handler)(nil)
-	_ sftp.FileLister           = (*handler)(nil)
+	_ sftp.RealPathFileLister   = (*handler)(nil)
 )
 
 func (h *handler) handlers() sftp.Handlers {
@@ -388,7 +390,11 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 	switch req.Method {
 	case "List":
 		if loc.isRoot() {
-			return h.listBuckets(h.ctx)
+			buckets, err := h.listBuckets(h.ctx)
+			if err != nil {
+				return nil, err
+			}
+			return trackedLister{buckets, h.act}, nil
 		}
 		l := &objectLister{ctx: h.ctx, client: h.client, loc: loc, act: h.act}
 		// Load the first page now, to report a missing directory on open.
@@ -425,6 +431,28 @@ func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
 			return entries, nil
 		}
 	}
+}
+
+// trackedLister tells act when a page of a listing is being served.
+type trackedLister struct {
+	sftp.ListerAt
+	act *activity
+}
+
+func (l trackedLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
+	defer l.act.begin()()
+	return l.ListerAt.ListAt(dst, offset)
+}
+
+// RealPath implements sftp.RealPathFileLister. It resolves a path against
+// the home directory as the SFTP library does without it; it is here so
+// that these requests count for the idle timeout.
+func (h *handler) RealPath(p string) (string, error) {
+	defer h.act.begin()()
+	if !path.IsAbs(p) {
+		p = path.Join(h.home, p)
+	}
+	return cleanPath(p), nil
 }
 
 // staticLister lists a fixed set of entries.

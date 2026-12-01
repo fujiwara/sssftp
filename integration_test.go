@@ -656,6 +656,18 @@ func TestIdleTimeout(t *testing.T) {
 		}
 	})
 
+	t.Run("path lookups are requests too", func(t *testing.T) {
+		c := env.client(t)
+		// REALPATH is answered without touching S3, and still keeps the
+		// connection from being idle.
+		for range 15 {
+			if _, err := c.RealPath("."); err != nil {
+				t.Fatalf("a connection in use was closed: %v", err)
+			}
+			time.Sleep(timeout / 5)
+		}
+	})
+
 	t.Run("an open file without requests is idle", func(t *testing.T) {
 		c := env.client(t)
 		f, err := c.Create(env.path("stalled.bin"))
@@ -685,6 +697,52 @@ func TestIdleTimeout(t *testing.T) {
 		if env.objectExists(t, "stalled.bin") {
 			t.Error("an object was stored by a stalled upload")
 		}
+	})
+}
+
+// stalledAuthenticator is a PasswordAuthenticator that does not answer
+// until its context is done, as one waiting for a service that hangs.
+type stalledAuthenticator struct {
+	done chan error
+}
+
+func (a stalledAuthenticator) AuthenticatePassword(ctx context.Context, _ *sssftp.AuthRequest, _ string) (*sssftp.Session, error) {
+	<-ctx.Done()
+	a.done <- ctx.Err()
+	return nil, ctx.Err()
+}
+
+// The handshake timeout also ends an authenticator that does not answer.
+func TestHandshakeTimeoutOfAuthenticator(t *testing.T) {
+	auth := stalledAuthenticator{done: make(chan error, 1)}
+	env := setup(t, func(srv *sssftp.Server) {
+		srv.HandshakeTimeout = 300 * time.Millisecond
+		srv.MaxConnections = 1
+		srv.PasswordAuthenticator = auth
+	})
+	start := time.Now()
+	if conn, err := env.dialSSH("someone", ssh.Password("secret")); err == nil {
+		conn.Close()
+		t.Fatal("login through a stalled authenticator succeeded")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("the connection was closed after %v", elapsed)
+	}
+	select {
+	case err := <-auth.done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the authenticator's context ended with %v, want a deadline", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the authenticator's context was not canceled")
+	}
+	// Its slot is free again.
+	eventually(t, "connection after the stalled one was closed", func() error {
+		c, err := env.dialSSH("alice", ssh.PublicKeys(env.userKey))
+		if err == nil {
+			c.Close()
+		}
+		return err
 	})
 }
 

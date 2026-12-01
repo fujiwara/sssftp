@@ -1,6 +1,7 @@
 package sssftp
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
@@ -55,7 +56,7 @@ func TestActivity(t *testing.T) {
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	a := newActivity()
 	a.now = func() time.Time { return now }
-	a.last.Store(now.UnixNano())
+	a.last = now
 
 	now = now.Add(10 * time.Second)
 	if got := a.idleFor(); got != 10*time.Second {
@@ -85,4 +86,33 @@ func TestActivity(t *testing.T) {
 	// A nil activity records nothing and does not panic.
 	var none *activity
 	none.begin()()
+}
+
+// While requests are served without a pause, the connection is never seen
+// as idle for long, whatever the interleaving with the check.
+func TestActivityConcurrent(t *testing.T) {
+	a := newActivity()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					a.begin()()
+				}
+			}
+		})
+	}
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if idle := a.idleFor(); idle > 100*time.Millisecond {
+			t.Errorf("idle for %v while requests are served", idle)
+			break
+		}
+	}
+	close(stop)
+	wg.Wait()
 }
