@@ -188,7 +188,7 @@ func (o *Observer) OperationStarted(ctx context.Context, op *sssftp.Operation) (
 		// A path that does not exist is an answer, not a fault of the
 		// server: clients ask before they create. The span is an error
 		// only for what the server could not do.
-		if res.Err != nil && outcome != OutcomeNotFound {
+		if outcome != OutcomeOK && outcome != OutcomeNotFound {
 			span.RecordError(res.Err)
 			span.SetStatus(codes.Error, outcome)
 		}
