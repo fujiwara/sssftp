@@ -42,6 +42,10 @@ does.
 - **The exit status of the session.** `scp` runs `ssh` as a subprocess and
   reports failure when the session ends without an exit status, even
   after a transfer that succeeded. The gateway sends one.
+- **Stat of a file that was just created.** sshfs stats a file right after
+  creating it, before any data is written, and `cp` fails if the file is
+  reported missing. The object does not exist in S3 until the file is
+  closed, so the gateway answers from what it knows of the upload.
 - **Opening for reading and writing to upload.** Some client libraries
   open a file read-write just to write it. The gateway treats that as
   write-only.

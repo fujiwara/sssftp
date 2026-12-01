@@ -190,12 +190,12 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 	defer emit(&Event{Type: EventLogout})
 
 	h := &handler{
-		ctx:      ctx,
-		client:   newS3Client(sess),
-		resolver: pathStyleResolver{},
-		upload:   s.uploadConfig(),
-		emit:     emit,
-		logger:   logger.With("user", user),
+		ctx:       ctx,
+		client:    newS3Client(sess),
+		resolver:  pathStyleResolver{},
+		uploadCfg: s.uploadConfig(),
+		emit:      emit,
+		logger:    logger.With("user", user),
 	}
 	home := cleanPath(sess.HomeDirectory)
 

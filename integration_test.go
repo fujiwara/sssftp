@@ -603,6 +603,50 @@ func TestUnsupportedWrites(t *testing.T) {
 	})
 }
 
+func TestStatWhileWriting(t *testing.T) {
+	env := setup(t)
+	c := env.client(t)
+	p := env.path("writing.bin")
+
+	// sshfs stats a file right after creating it, and cp fails if that
+	// reports that the file does not exist.
+	f, err := c.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := c.Stat(p)
+	if err != nil {
+		t.Fatalf("stat of a file just created: %v", err)
+	}
+	if fi.IsDir() || fi.Size() != 0 {
+		t.Errorf("stat of a file just created: size=%d dir=%v", fi.Size(), fi.IsDir())
+	}
+	if _, err := f.Write(make([]byte, 1000)); err != nil {
+		t.Fatal(err)
+	}
+	fi, err = f.Stat()
+	if err != nil {
+		t.Fatalf("fstat of a file being written: %v", err)
+	}
+	if fi.Size() != 1000 {
+		t.Errorf("fstat of a file being written: size=%d, want 1000", fi.Size())
+	}
+	// The object itself does not exist before the file is closed.
+	if env.objectExists(t, "writing.bin") {
+		t.Error("the object exists before the file is closed")
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err = c.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() != 1000 {
+		t.Errorf("stat after close: size=%d, want 1000", fi.Size())
+	}
+}
+
 func TestDirectories(t *testing.T) {
 	env := setup(t)
 	c := env.client(t)

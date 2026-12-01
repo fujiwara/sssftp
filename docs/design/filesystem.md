@@ -31,7 +31,7 @@ S3 has no directories. sssftp presents them as follows.
 | SFTP operation | S3 mapping |
 |---|---|
 | List directory | ListObjectsV2 with delimiter `/`. Common prefixes become directories, objects become files. Paginated |
-| Stat | HeadObject. If not found, ListObjectsV2 on `<key>/` with one result to detect a directory |
+| Stat | A file being written on the same connection is reported from memory ([ADR 0016](../ADR/0016-stat-of-a-file-being-written.md)). Otherwise HeadObject, and if not found, ListObjectsV2 on `<key>/` with one result to detect a directory |
 | Read | GetObject with a range. See below |
 | Write | Multipart upload. See [upload.md](upload.md) |
 | Remove file | DeleteObject |

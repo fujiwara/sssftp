@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -23,12 +24,42 @@ const maxCopySize = 5 * 1024 * 1024 * 1024
 
 // handler serves the SFTP requests of one connection against S3.
 type handler struct {
-	ctx      context.Context
-	client   s3API
-	resolver pathResolver
-	upload   uploadConfig
-	emit     func(ev *Event)
-	logger   *slog.Logger
+	ctx       context.Context
+	client    s3API
+	resolver  pathResolver
+	uploadCfg uploadConfig
+	emit      func(ev *Event)
+	logger    *slog.Logger
+
+	// uploads are the files being written on this connection. Their
+	// objects do not exist in S3 until they are closed, but clients stat a
+	// file they have just opened for writing.
+	uploadsMu sync.Mutex
+	uploads   map[location]*uploader
+}
+
+func (h *handler) addUpload(loc location, u *uploader) {
+	h.uploadsMu.Lock()
+	defer h.uploadsMu.Unlock()
+	if h.uploads == nil {
+		h.uploads = make(map[location]*uploader)
+	}
+	h.uploads[loc] = u
+}
+
+func (h *handler) removeUpload(loc location, u *uploader) {
+	h.uploadsMu.Lock()
+	defer h.uploadsMu.Unlock()
+	// a later open of the same path may have replaced it
+	if h.uploads[loc] == u {
+		delete(h.uploads, loc)
+	}
+}
+
+func (h *handler) upload(loc location) *uploader {
+	h.uploadsMu.Lock()
+	defer h.uploadsMu.Unlock()
+	return h.uploads[loc]
 }
 
 // logRequest records an SFTP request at debug level. It shows which
@@ -100,6 +131,10 @@ func (h *handler) stat(ctx context.Context, loc location) (*fileInfo, error) {
 		return dirInfo(loc.Bucket, time.Time{}), nil
 	}
 	name := path.Base(loc.Key)
+	if u := h.upload(loc); u != nil {
+		// A file being written on this connection: what has arrived so far.
+		return &fileInfo{name: name, size: u.received.Load(), modTime: time.Now()}, nil
+	}
 	head, err := h.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &loc.Bucket, Key: &loc.Key})
 	if err == nil {
 		return &fileInfo{name: name, size: aws.ToInt64(head.ContentLength), modTime: aws.ToTime(head.LastModified)}, nil
@@ -153,9 +188,13 @@ func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 	if dir {
 		return nil, failure(loc.String() + " is a directory")
 	}
-	return newUploader(h.ctx, h.client, loc.Bucket, loc.Key, h.upload, func(n int64, err error) {
+	var u *uploader
+	u = newUploader(h.ctx, h.client, loc.Bucket, loc.Key, h.uploadCfg, func(n int64, err error) {
+		h.removeUpload(loc, u)
 		h.emit(&Event{Type: EventWrite, Path: loc.String(), Bytes: n, Err: err})
-	}), nil
+	})
+	h.addUpload(loc, u)
+	return u, nil
 }
 
 // Filecmd implements sftp.FileCmder.

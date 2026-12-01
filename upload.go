@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -56,6 +57,10 @@ type uploader struct {
 	cfg    uploadConfig
 	// onClose is called once when the upload finishes or fails.
 	onClose func(written int64, err error)
+
+	// received is pos, readable without mu: Close holds mu for as long as
+	// completing the upload takes.
+	received atomic.Int64
 
 	mu           sync.Mutex
 	pos          int64            // contiguous position: bytes received without a gap
@@ -149,6 +154,7 @@ func (u *uploader) appendData(data []byte) error {
 		n := min(u.cfg.partSize-len(u.part), len(data))
 		u.part = append(u.part, data[:n]...)
 		u.pos += int64(n)
+		u.received.Store(u.pos)
 		data = data[n:]
 		if len(u.part) == u.cfg.partSize {
 			if err := u.flushPart(); err != nil {

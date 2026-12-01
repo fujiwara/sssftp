@@ -61,6 +61,7 @@ Opening a file for writing always replaces the whole object.
 ## Visibility and failure
 
 - The object appears, or replaces the previous one, only when Close succeeds. Until then readers see the old state.
+- The exception is stat on the connection that is writing the file: it reports the file with the size received so far, because clients such as sshfs stat a file right after creating it. See [ADR 0016](../ADR/0016-stat-of-a-file-being-written.md).
 - If the connection drops, or any write or part upload fails, the multipart upload is aborted. No partial object is left.
 - A dropped connection is told apart from a normal close by the SFTP library, which reports a transfer error to the open file before closing it.
 - An abort can itself fail (for example when the gateway process is killed). Operators should set a lifecycle rule on the storage service that removes incomplete multipart uploads.
