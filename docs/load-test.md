@@ -36,7 +36,7 @@ within a few MiB of these.
 
 **Memory grows with the number of transfers and with nothing else.** A file
 sixty times larger does not cost sixty times the memory: the 1 GiB upload
-used less than three times what a 16 MiB one did.
+used about three times what a 16 MiB one did.
 
 **An upload costs 20 to 65 MiB of resident memory.** The design bounds the
 buffers of one upload at about 40 MiB: the part being filled, two being
@@ -47,8 +47,7 @@ libraries use. So the bound of the design is not a bound of the process.
 For an instance that serves large uploads, plan about 65 MiB per upload
 that can run at once.
 
-**A download costs about 20 MiB**, up to about 25 MiB for a single fast
-one. The gateway itself keeps a window of at most 9 MiB of the file.
+**A download costs about 20 MiB**, and 26 MiB for the single fast one. The gateway itself keeps a window of at most 9 MiB of the file.
 
 **Without a limit on connections, memory has no limit.** A hundred uploads
 at once took 2.1 GiB. `MaxConnections` is what bounds it
@@ -61,8 +60,8 @@ upload counts.
 for downloads** with ten or more connections, and 150 and 186 MiB/s on a
 single connection. These say more about the machine than about a
 deployment, where the network and the storage service set the pace. What
-carries over is that one connection does not use more than one core's
-worth of the gateway, and that many connections scale beyond it.
+carries over is that many connections together move several times what
+one does.
 
 ## What it changed
 
