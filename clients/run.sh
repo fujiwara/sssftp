@@ -70,6 +70,8 @@ export PATH=$ROOT/clients/bin:$PATH
 echo "==> generating fixtures"
 [ -f "$FIXTURES/1k.bin" ] || head -c 1024 /dev/urandom > "$FIXTURES/1k.bin"
 [ -f "$FIXTURES/2k.bin" ] || head -c 2048 /dev/urandom > "$FIXTURES/2k.bin"
+# what an upload of 2k.bin that was cut off half way would have left
+[ -f "$FIXTURES/2k.head.bin" ] || head -c 1024 "$FIXTURES/2k.bin" > "$FIXTURES/2k.head.bin"
 # several parts of the gateway's multipart upload (8 MiB each) and a rest
 BIG=$((64 * 1024 * 1024 + 12345))
 [ -f "$FIXTURES/big.bin" ] && [ "$(wc -c < "$FIXTURES/big.bin")" = "$BIG" ] || head -c "$BIG" /dev/urandom > "$FIXTURES/big.bin"

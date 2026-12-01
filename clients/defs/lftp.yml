@@ -11,3 +11,4 @@ verbs:
   mkdir:    $LFTP mkdir "$PREFIX"
   rmdir:    $LFTP rmdir "$PREFIX"
   put_tree: $LFTP put_tree "$DIR" "$PREFIX"
+  resume:   $LFTP resume "$FILE" "$KEY"

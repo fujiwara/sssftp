@@ -63,6 +63,13 @@ def main() -> None:
                 sftp.rmdir(remote(args[0]))
             case "put_tree":
                 put_tree(sftp, args[0], args[1])
+            case "resume":
+                # what a program that resumes does: append what the
+                # remote file lacks
+                have = sftp.stat(remote(args[1])).st_size
+                with open(args[0], "rb") as src, sftp.open(remote(args[1]), "ab") as dst:
+                    src.seek(have)
+                    dst.write(src.read())
             case _:
                 sys.exit(f"unknown verb: {verb}")
 

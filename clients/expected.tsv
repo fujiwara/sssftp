@@ -4,3 +4,7 @@
 #   client   the client's own behavior; nothing for the gateway to do
 #   gateway  a deliberate refusal or a known gap of the gateway
 #   backend  what versitygw answers; the gateway relays it as it is
+openssh	resume	gateway: reput opens the file for appending, which is refused
+lftp	resume	gateway: put -c writes from the offset it resumes at, and the close fails on the gap before it
+curl	resume	gateway: -C - writes from the offset it resumes at, and the close fails on the gap before it; curl does not report that and exits with 0
+paramiko	resume	gateway: opening the file for appending is refused

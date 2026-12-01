@@ -12,3 +12,4 @@ verbs:
   mkdir:    $PSFTP mkdir "$PREFIX"
   rmdir:    $PSFTP rmdir "$PREFIX"
   put_tree: $PSFTP put_tree "$DIR" "$PREFIX"
+  resume:   $PSFTP resume "$FILE" "$KEY"

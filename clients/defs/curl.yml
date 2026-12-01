@@ -11,3 +11,4 @@ verbs:
   rename: $CURL rename "$SRC" "$DST"
   mkdir:  $CURL mkdir "$PREFIX"
   rmdir:  $CURL rmdir "$PREFIX"
+  resume: $CURL resume "$FILE" "$KEY"

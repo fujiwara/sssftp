@@ -23,5 +23,6 @@ case $verb in
     mkdir)    batch "mkdir $(q "/$BUCKET/$1")" ;;
     rmdir)    batch "rmdir $(q "/$BUCKET/$1")" ;;
     put_tree) batch "put -r $(q "$1") $(q "/$BUCKET/$2")" ;;
+    resume)   batch "reput $(q "$1") $(q "/$BUCKET/$2")" ;;
     *)        echo "unknown verb: $verb" >&2; exit 2 ;;
 esac

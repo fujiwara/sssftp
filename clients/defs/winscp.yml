@@ -21,3 +21,4 @@ verbs:
   mkdir:    $WINSCP mkdir "$PREFIX"
   rmdir:    $WINSCP rmdir "$PREFIX"
   put_tree: $WINSCP put_tree "$DIR" "$PREFIX"
+  resume:   $WINSCP resume "$FILE" "$KEY"

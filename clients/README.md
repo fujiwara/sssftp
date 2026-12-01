@@ -82,6 +82,7 @@ it logged (`<scenario>.server.jsonl`), and every command with its output
 | `mkdir` | `PREFIX` | |
 | `rmdir` | `PREFIX` | |
 | `put_tree` | `DIR`, `PREFIX` | the contents of `DIR` end up under `PREFIX` |
+| `resume` | `FILE`, `KEY` | resumes the upload of `FILE` to `KEY`, of which the first part is stored |
 
 `KEY`, `PREFIX`, `SRC` and `DST` are relative to the client's bucket: the
 SFTP path is `/$BUCKET/$KEY`. The arguments are shell variables, not
@@ -107,6 +108,11 @@ Things runn does that are easy to trip on:
 
 - `vars.client` is the client definition, so a verb name must be an
   identifier (`put_tree`, not `put-tree`).
+- A command with an expression (`{{ ... }}`) and, anywhere in it, a colon
+  followed by a space is run as one broken line, its newlines escaped.
+  Keep ": " out of such commands.
+- A command stops at its first line that fails. To go on after a verb
+  that may fail, put `|| ...` on its line.
 - A scenario that would pass without doing anything proves nothing: check
   the result through `same-object` / `no-object` or the client's output,
   not the exit code alone.

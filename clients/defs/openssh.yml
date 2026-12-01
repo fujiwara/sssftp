@@ -11,3 +11,4 @@ verbs:
   mkdir:    $SFTP mkdir "$PREFIX"
   rmdir:    $SFTP rmdir "$PREFIX"
   put_tree: $SFTP put_tree "$DIR" "$PREFIX"
+  resume:   $SFTP resume "$FILE" "$KEY"
