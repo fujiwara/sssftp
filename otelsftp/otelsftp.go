@@ -42,6 +42,7 @@ const (
 	keyOperation = attribute.Key("sssftp.operation")
 	keyDirection = attribute.Key("sssftp.direction")
 	keyUser      = attribute.Key("sssftp.user")
+	keyTenant    = attribute.Key("sssftp.tenant")
 	keyPath      = attribute.Key("sssftp.path")
 	keyTarget    = attribute.Key("sssftp.target")
 	keyBytes     = attribute.Key("sssftp.bytes")
@@ -159,6 +160,9 @@ func (o *Observer) Login(ctx context.Context, method string, success bool) {
 func (o *Observer) OperationStarted(ctx context.Context, op *sssftp.Operation) (context.Context, func(sssftp.OperationResult)) {
 	start := time.Now()
 	attrs := []attribute.KeyValue{keyOperation.String(op.Name), keyUser.String(op.User), keyPath.String(op.Path)}
+	if op.Tenant != "" {
+		attrs = append(attrs, keyTenant.String(op.Tenant))
+	}
 	if op.Target != "" {
 		attrs = append(attrs, keyTarget.String(op.Target))
 	}
@@ -203,6 +207,7 @@ const (
 	OutcomePermissionDenied = "permission_denied"
 	OutcomeUnsupported      = "unsupported"
 	OutcomeConnectionLost   = "connection_lost"
+	OutcomeLimitExceeded    = "limit_exceeded"
 	OutcomeError            = "error"
 )
 
@@ -214,6 +219,9 @@ func Outcome(err error) string {
 	// transfer that ended early, such as a body cut short.
 	case err == nil, err == io.EOF:
 		return OutcomeOK
+	// before the status it is refused with, which is a plain failure
+	case errors.Is(err, sssftp.ErrLimitExceeded):
+		return OutcomeLimitExceeded
 	case errors.Is(err, sftp.ErrSSHFxNoSuchFile), errors.Is(err, os.ErrNotExist):
 		return OutcomeNotFound
 	case errors.Is(err, sftp.ErrSSHFxPermissionDenied), errors.Is(err, os.ErrPermission):

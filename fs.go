@@ -40,13 +40,15 @@ type handler struct {
 	// conn, if set, is told which files and directories are open, for
 	// Shutdown.
 	conn *connState
-	// acquireUpload, if set, takes one of the server's slots for an
-	// upload and returns the function that gives it back, or reports
-	// false when none is left.
-	acquireUpload func() (release func(), ok bool)
-	// observer is told of each operation. user is the user it is told.
+	// acquireUpload, if set, counts an upload against the limits of the
+	// server and of the tenant and returns the function that takes it
+	// off again, or the error to refuse the upload with.
+	acquireUpload func() (release func(), err error)
+	// observer is told of each operation. user and tenant are what it is
+	// told of the connection.
 	observer Observer
 	user     string
+	tenant   string
 
 	// uploads are the files being written on this connection. Their
 	// objects do not exist in S3 until they are closed, but clients stat a
@@ -128,12 +130,12 @@ func (h *handler) handlers() sftp.Handlers {
 
 // errTooManyUploads refuses to open a file for writing while the server has
 // as many uploads in progress as it may.
-var errTooManyUploads = fmt.Errorf("too many uploads in progress on the server: %w", sftp.ErrSSHFxFailure)
+var errTooManyUploads = fmt.Errorf("too many uploads in progress on the server: %w", errors.Join(sftp.ErrSSHFxFailure, ErrLimitExceeded))
 
 // refused logs that an open was refused because of a limit, which an
 // operator wants to know of, and returns err.
 func (h *handler) refused(req *sftp.Request, err error) error {
-	if errors.Is(err, errTooManyOpenFiles) || errors.Is(err, errTooManyUploads) {
+	if errors.Is(err, ErrLimitExceeded) {
 		h.logger.LogAttrs(h.ctx, slog.LevelWarn, "open refused", slog.String("path", req.Filepath), slog.String("error", err.Error()))
 	}
 	return err
@@ -143,7 +145,7 @@ func (h *handler) refused(req *sftp.Request, err error) error {
 // context to make the operation's S3 calls with, and the function to call
 // once with its outcome.
 func (h *handler) observe(ctx context.Context, name, path, target string) (context.Context, func(err error, bytes int64)) {
-	ctx, end := h.observer.OperationStarted(ctx, &Operation{Name: name, User: h.user, Path: path, Target: target})
+	ctx, end := h.observer.OperationStarted(ctx, &Operation{Name: name, User: h.user, Tenant: h.tenant, Path: path, Target: target})
 	return ctx, func(err error, bytes int64) { end(OperationResult{Err: err, Bytes: bytes}) }
 }
 
@@ -313,10 +315,10 @@ func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(err
 	}
 	releaseUpload := func() {}
 	if h.acquireUpload != nil {
-		release, ok := h.acquireUpload()
-		if !ok {
+		release, err := h.acquireUpload()
+		if err != nil {
 			closed()
-			return nil, h.refused(req, errTooManyUploads)
+			return nil, h.refused(req, err)
 		}
 		releaseUpload = release
 	}

@@ -28,6 +28,8 @@ type Session struct {
     Region        string
     Credentials   aws.CredentialsProvider
     UsePathStyle  bool
+    Tenant        string       // the tenant of the user, for the limits below
+    TenantLimits  TenantLimits // MaxConnections, MaxUploads, MaxOpenFiles
 }
 
 // PublicKeyAuthenticator looks up a user by name.
@@ -74,6 +76,26 @@ Points the embedding program must take care of:
 - A client that does not verify the host key can leak a reusable secret to a man in the middle. Publish the host key fingerprint to users.
 - Each attempt can cause a call to the storage service. Set an `AuthLimiter` ([below](#limiting-attempts)).
 
+## Tenants and their limits
+
+A service has tenants, a tenant has users, and what must be bounded is what a tenant takes of an instance: otherwise the users of one tenant, each with several connections, can use everything the server allows and leave nothing for the others.
+
+Only the authenticator knows which tenant a user belongs to and what that tenant is allowed. So the `Session` it returns names the tenant and carries the tenant's limits:
+
+| Limit | Counted over all users and connections of the tenant | Past it |
+|---|---|---|
+| `MaxConnections` | connections | the login authenticates and is then closed |
+| `MaxUploads` | files open for writing | the open is refused |
+| `MaxOpenFiles` | files and directories open | the open is refused |
+
+A limit left at zero does not apply. A session without a tenant is not counted.
+
+The gateway does the counting. An authenticator could not: it is asked when a login is attempted and never told when a connection ends, for public keys it is asked before the client has proven anything and several times per connection, and uploads come after the login.
+
+The limits a session carries are the tenant's as they were when that session logged in. When they change, sessions of one tenant carry different values for a while. Every check compares what the tenant has in use at that moment with the limits of the session that asks, so a new login is judged by the new limits, and nothing that is in use already is cut off.
+
+`AccessKeyAuthenticator` has a `Prepare` function to set the tenant of an access key, and the static user file has `tenant` and `tenant_limits`. See [ADR 0031](../ADR/0031-limits-per-tenant.md).
+
 ## Limiting attempts
 
 `Server.AuthLimiter` limits authentication attempts. It is an interface with two methods: `Allow`, asked before a new connection is served and before each password attempt, and `Record`, told the outcome.
@@ -109,10 +131,14 @@ It uses a `MemoryAuthLimiter` of 10 failures per minute per address (`-auth-max-
         "access_key_id": "...",
         "secret_access_key": "...",
         "use_path_style": true
-      }
+      },
+      "tenant": "acme",
+      "tenant_limits": {"max_connections": 20, "max_uploads": 5, "max_open_files": 50}
     }
   ]
 }
 ```
+
+`tenant` and `tenant_limits` are optional.
 
 The static file holds secret access keys in plain text. It is for proof of concept and local use only.

@@ -151,8 +151,9 @@ The clients above open a few: rclone four with its default of
 allows, or a program that keeps many files open on an sshfs mount, gets a
 failure for the opens past the limit ("too many open files on this
 connection"). A deployment can also limit the uploads of the whole
-server; an upload past that fails when its file is opened, with "too many
-uploads in progress on the server", and can be tried again.
+server and what each of its tenants may have in use; an open past such a
+limit fails with a message that names it, such as "too many uploads in
+progress for the tenant", and can be tried again.
 
 ## Idle connections
 

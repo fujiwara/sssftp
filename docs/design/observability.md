@@ -8,6 +8,8 @@ What a deployment can see of the gateway, and where it comes from.
 | Events | `Server.EventHook` | Audit: a record of each login and file operation, once it is done |
 | Metrics and traces | `Server.Observer` | Monitoring: how much, how long, how often it fails |
 
+Events carry the tenant of the user, when the session names one.
+
 Besides logins and file operations there is one event that reports a condition: `home_unavailable`, emitted after a login whose home directory is not there ([filesystem.md](filesystem.md#a-home-directory-that-is-not-there)).
 
 Events and the observer overlap on purpose. An event is a record for people and audit systems, emitted when something is done. The observer sees both ends of everything, which is what a count of operations in progress, a duration, or a span needs, and it gives each operation the context its S3 calls are made with.
@@ -61,7 +63,7 @@ Attribute values:
 | `sssftp.auth.method` | `password`, `publickey` |
 | `sssftp.outcome` of a login | `success`, `failure` |
 | `sssftp.operation` | the operations above |
-| `sssftp.outcome` of an operation | `ok`, `not_found`, `permission_denied`, `unsupported`, `connection_lost`, `error` |
+| `sssftp.outcome` of an operation | `ok`, `not_found`, `permission_denied`, `unsupported`, `connection_lost`, `limit_exceeded`, `error` |
 | `sssftp.direction` | `read`, `write` |
 
 Things to know when reading them:
@@ -70,11 +72,12 @@ Things to know when reading them:
 - `sssftp.transfer.bytes` is counted when a file is closed, not while it is transferred. A large transfer shows as one step at its end.
 - `not_found` is a normal outcome of `stat`: clients ask whether a path exists before they create it.
 - `connection_lost` on a `write` is an upload that was aborted because the connection ended.
-- No metric has the user or the path as an attribute: either would make the number of series unbounded.
+- `limit_exceeded` is an open that was refused because the connection, the tenant or the server had as many files open or uploads in progress as it may. A steady rate of it means a limit is too low for the load, or someone is testing it.
+- No metric has the user, the tenant or the path as an attribute: each would multiply the number of series by something the gateway does not bound. The tenant is on the spans and in the events.
 
 ### Traces
 
-Each operation is a span named `sftp.<operation>`, of kind server, with the attributes `sssftp.operation`, `sssftp.user`, `sssftp.path`, `sssftp.outcome`, and where they apply `sssftp.target` (rename) and `sssftp.bytes` (read, write).
+Each operation is a span named `sftp.<operation>`, of kind server, with the attributes `sssftp.operation`, `sssftp.user`, `sssftp.path`, `sssftp.outcome`, and where they apply `sssftp.tenant`, `sssftp.target` (rename) and `sssftp.bytes` (read, write).
 
 With `ConfigureS3` set, each S3 call made for an operation is a child span, from the AWS SDK's own instrumentation: the parts of a multipart upload under the `sftp.write` span, the ranged reads under `sftp.read`.
 

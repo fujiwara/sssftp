@@ -29,9 +29,11 @@ const (
 
 // Event describes something a user did. It never contains secrets.
 type Event struct {
-	Time       time.Time
-	Type       EventType
-	User       string
+	Time time.Time
+	Type EventType
+	User string
+	// Tenant is the tenant of the user, if the Session names one.
+	Tenant     string
 	RemoteAddr net.Addr
 	// ClientVersion is the SSH version string of the client, such as
 	// "SSH-2.0-OpenSSH_9.6". It is set on login events.
@@ -61,6 +63,9 @@ func (h logEventHook) HandleEvent(ctx context.Context, ev *Event) {
 	attrs := []slog.Attr{
 		slog.String("event", string(ev.Type)),
 		slog.String("user", ev.User),
+	}
+	if ev.Tenant != "" {
+		attrs = append(attrs, slog.String("tenant", ev.Tenant))
 	}
 	if ev.RemoteAddr != nil {
 		attrs = append(attrs, slog.String("remote_addr", ev.RemoteAddr.String()))

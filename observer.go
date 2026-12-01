@@ -53,6 +53,8 @@ type Operation struct {
 	Name string
 	// User is the user of the connection.
 	User string
+	// Tenant is the tenant of the user, if the Session names one.
+	Tenant string
 	// Path is the SFTP path the operation applies to.
 	Path string
 	// Target is the destination path of a rename.

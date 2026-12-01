@@ -38,6 +38,19 @@ type Session struct {
 	Credentials aws.CredentialsProvider
 	// UsePathStyle selects path-style addressing (http://host/bucket/key).
 	UsePathStyle bool
+
+	// Tenant names the tenant the user belongs to, for the limits a
+	// tenant has over all its users and connections. It also appears in
+	// events and traces. A session without a tenant is not limited in
+	// this way.
+	Tenant string
+	// TenantLimits are the limits of Tenant. They are the tenant's, not
+	// the session's: whenever this session asks for a connection, an
+	// upload or an open file, what the tenant has in use on the server is
+	// compared with these values. Sessions of one tenant may come with
+	// different values, when the limits have changed between two logins;
+	// what is in use already is never cut off.
+	TenantLimits TenantLimits
 }
 
 // User is what a PublicKeyAuthenticator knows about a user name.
@@ -80,6 +93,11 @@ type AccessKeyAuthenticator struct {
 	// HomeDirectory chooses the home directory of the Session.
 	// If nil, the home directory is "/".
 	HomeDirectory func(ctx context.Context, sess *Session) (string, error)
+
+	// Prepare, if set, completes the Session after the credentials have
+	// been verified: it is where the tenant of an access key and its
+	// limits are set. An error refuses the login.
+	Prepare func(ctx context.Context, sess *Session) error
 }
 
 var _ PasswordAuthenticator = (*AccessKeyAuthenticator)(nil)
@@ -109,6 +127,11 @@ func (a *AccessKeyAuthenticator) AuthenticatePassword(ctx context.Context, req *
 			return nil, fmt.Errorf("%w: %w", ErrAuthFailed, err)
 		}
 		sess.HomeDirectory = home
+	}
+	if a.Prepare != nil {
+		if err := a.Prepare(ctx, sess); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrAuthFailed, err)
+		}
 	}
 	return sess, nil
 }
