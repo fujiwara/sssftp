@@ -1,0 +1,7 @@
+# client	scenario	category: reason
+# Every scenario expected to fail with BACKEND=s3rp, with why. A run fails
+# on a failure not listed here and on a listed scenario that passes.
+# Categories:
+#   client   the client's own behavior; nothing for the gateway to do
+#   gateway  a deliberate refusal or a known gap of the gateway
+#   backend  what s3rp answers; the gateway relays it as it is

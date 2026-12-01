@@ -10,12 +10,15 @@ one client has is found here. What was found is in
 ```console
 $ ./clients/run.sh                 # every client in clients/defs
 $ ./clients/run.sh openssh rclone  # the named ones
+$ BACKEND=s3rp ./clients/run.sh    # default: versitygw
 ```
 
 It needs mise, Go, FUSE and `sshfs` for sshfs, `psftp` (putty-tools) for
-PuTTY, and Wine (32-bit, with xvfb) for WinSCP. It starts a versitygw on a
+PuTTY, and Wine (32-bit, with xvfb) for WinSCP. It starts the backend on a
 directory of its own, and for every client an sssftp serving a bucket of
-its own, and runs every scenario against it. The report is
+its own, and runs every scenario against it. The backend is versitygw, or
+with `BACKEND=s3rp` the [s3rp](https://github.com/fujiwara/s3rp) gateway
+in front of its in-process object store (its `s3tests-harness`). The report is
 `clients/work/results/report.md`: a client × scenario table, the expected
 failures, and for each client its SSH version string and the SFTP
 requests it sent.
@@ -39,8 +42,10 @@ requests it sent.
   the gateway.
 - `expected.tsv` — every scenario expected to fail (client, scenario),
   with a category and the reason. A run fails on an unlisted failure and
-  on a listed scenario that passes.
+  on a listed scenario that passes. `expected-s3rp.tsv` is the list for
+  `BACKEND=s3rp`.
 - `mise.toml` — runn, yq, jq and the clients mise can install, pinned.
+  The backends are pinned in the repository's `mise.toml`.
   WinSCP is downloaded by its definition's `setup` through `bin/fetch`,
   pinned there by URL and SHA-256. Paramiko is pinned in
   `lib/paramiko_client.py`. sshfs and psftp are the runner's packages and

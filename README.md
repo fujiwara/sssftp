@@ -130,6 +130,7 @@ OpenSSH (`sftp`, `scp`), rclone, lftp, curl, Paramiko, PuTTY (`psftp`), sshfs an
 ```console
 $ make test              # unit tests
 $ make test-integration  # starts versitygw and runs all tests
+$ make test-integration-s3rp   # the same against s3rp
 $ ./clients/run.sh       # runs real SFTP clients against sssftp
 ```
 
