@@ -170,11 +170,12 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	if _, err := s.sshConfig(ctx); err != nil {
 		return err
 	}
-	if !s.shutdown.addListener(l) {
+	removeListener, ok := s.shutdown.addListener(l)
+	if !ok {
 		l.Close()
 		return ErrServerClosed
 	}
-	defer s.shutdown.removeListener(l)
+	defer removeListener()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { l.Close() })

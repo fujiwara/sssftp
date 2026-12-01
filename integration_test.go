@@ -651,6 +651,48 @@ func waitClosed(t *testing.T, what string, c *sftp.Client) {
 	}
 }
 
+// funcListener is a net.Listener that cannot be compared, as a wrapper
+// with a function field is.
+type funcListener struct {
+	net.Listener
+	onAccept func()
+}
+
+// Serve and Shutdown work with a listener that is not comparable.
+func TestShutdownWithListenerThatIsNotComparable(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &sssftp.Server{
+		HostKeys:              []ssh.Signer{newSigner(t)},
+		PasswordAuthenticator: &sssftp.AccessKeyAuthenticator{},
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(context.Background(), funcListener{inner, func() {}}) }()
+	// Give Serve the time to register the listener.
+	eventually(t, "connection to the server", func() error {
+		conn, err := net.Dial("tcp", inner.Addr().String())
+		if err == nil {
+			conn.Close()
+		}
+		return err
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
+	select {
+	case err := <-served:
+		if !errors.Is(err, sssftp.ErrServerClosed) {
+			t.Errorf("Serve returned %v, want ErrServerClosed", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return after Shutdown")
+	}
+}
+
 func TestShutdown(t *testing.T) {
 	t.Run("without transfers", func(t *testing.T) {
 		env := setup(t)
@@ -737,6 +779,61 @@ func TestShutdown(t *testing.T) {
 		}
 		if !bytes.Equal(stored, data) {
 			t.Error("the stored object differs from the data written")
+		}
+	})
+
+	t.Run("the reply to a close just before is delivered", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		// Close a file and shut down at the same moment: the close must
+		// be answered, not cut off.
+		f, err := c.Create(env.path("just-before.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		closed := make(chan error, 1)
+		go func() { closed <- f.Close() }()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := env.srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		if err := <-closed; err != nil {
+			t.Errorf("close at the moment of shutdown: %v", err)
+		}
+		if !env.objectExists(t, "just-before.bin") {
+			t.Error("the file closed at the moment of shutdown was not stored")
+		}
+	})
+
+	t.Run("requests without a handle do not hold it up", func(t *testing.T) {
+		env := setup(t)
+		c := env.client(t)
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					if _, err := c.Stat("/"); err != nil {
+						return
+					}
+				}
+			}
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		if err := env.srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("Shutdown took %v with a client that only sends stat requests", elapsed)
 		}
 	})
 

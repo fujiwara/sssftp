@@ -31,6 +31,8 @@ type connState struct {
 	// tells its callback whether a later one has replaced it.
 	linger    *time.Timer
 	lingerGen int
+	// lingerEnd is when writes stop putting the close off.
+	lingerEnd time.Time
 }
 
 // lingerDelay is how long a draining connection stays open after its last
@@ -38,6 +40,11 @@ type connState struct {
 // close is written after the handler has returned, and the client must
 // still receive it: it tells whether the upload was stored.
 const lingerDelay = 100 * time.Millisecond
+
+// lingerLimit bounds how long writes can put the close of a draining
+// connection off. A client that keeps sending requests that need no
+// handle, such as stat, would otherwise keep it open until the deadline.
+const lingerLimit = time.Second
 
 // errShuttingDown refuses to open a file or directory on a connection that
 // is being closed for a shutdown.
@@ -73,6 +80,8 @@ func (c *connState) fileOpened() (closed func(), err error) {
 func (c *connState) closeSoon() {
 	if c.linger != nil {
 		c.linger.Stop()
+	} else {
+		c.lingerEnd = time.Now().Add(lingerLimit)
 	}
 	// A timer that has fired cannot be stopped, and its callback may be
 	// waiting for c.mu right now. The generation tells it that it has
@@ -97,7 +106,7 @@ func (c *connState) wrote() {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.linger != nil {
+	if c.linger != nil && time.Now().Before(c.lingerEnd) {
 		c.closeSoon()
 	}
 }
@@ -112,24 +121,30 @@ func (c *connState) setLoggedIn() bool {
 	return !c.draining
 }
 
-// drain closes the connection now if it is not in the middle of a
-// transfer, and otherwise once its last open handle has been closed and
-// the reply to that has been sent.
+// drain closes the connection once its last open handle has been closed
+// and the reply to that has been sent. A connection that has not logged in
+// is closed now.
 func (c *connState) drain() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.draining = true
-	if !c.loggedIn || c.files == 0 {
+	switch {
+	case !c.loggedIn:
 		c.nc.Close()
+	case c.files == 0:
+		// Not at once: the reply to a close that came just before the
+		// shutdown may still be on its way out.
+		c.closeSoon()
 	}
 }
 
 // shutdownState is the part of a Server that Shutdown works on.
 // The zero value is ready to use.
 type shutdownState struct {
-	mu        sync.Mutex
-	closed    bool
-	listeners map[net.Listener]struct{}
+	mu     sync.Mutex
+	closed bool
+	// by pointer: a net.Listener need not be comparable
+	listeners map[*net.Listener]struct{}
 	conns     map[*connState]struct{}
 }
 
@@ -139,24 +154,24 @@ func (s *shutdownState) isClosed() bool {
 	return s.closed
 }
 
-// addListener registers l. It reports false after Shutdown.
-func (s *shutdownState) addListener(l net.Listener) bool {
+// addListener registers l and returns the function that removes it.
+// It reports false after Shutdown.
+func (s *shutdownState) addListener(l net.Listener) (remove func(), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return false
+		return nil, false
 	}
 	if s.listeners == nil {
-		s.listeners = make(map[net.Listener]struct{})
+		s.listeners = make(map[*net.Listener]struct{})
 	}
-	s.listeners[l] = struct{}{}
-	return true
-}
-
-func (s *shutdownState) removeListener(l net.Listener) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.listeners, l)
+	key := &l
+	s.listeners[key] = struct{}{}
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.listeners, key)
+	}, true
 }
 
 // addConn registers a connection that has just been accepted. It reports
@@ -189,7 +204,8 @@ func (s *shutdownState) connCount() int {
 // Shutdown stops the server without cutting off transfers.
 //
 // It stops accepting connections, closes the connections that have no file
-// or directory open, and closes each of the others as soon as the client
+// or directory open (a moment later, for a reply that may still be on its
+// way out), and closes each of the others as soon as the client
 // has closed what it had open and has been sent the reply. Such a
 // connection may finish its transfers but not open another file or
 // directory. Shutdown returns nil once every connection is
@@ -207,7 +223,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	st.mu.Lock()
 	st.closed = true
 	for l := range st.listeners {
-		l.Close()
+		(*l).Close()
 	}
 	conns := make([]*connState, 0, len(st.conns))
 	for c := range st.conns {
