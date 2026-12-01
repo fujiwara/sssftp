@@ -202,6 +202,7 @@ Worth an alert: operations with the outcome `limit_exceeded` (a limit is too low
 - Uploads cannot be resumed or appended to, and a file appears when its upload is complete.
 - Permissions, owners and times cannot be set; requests to set them succeed and do nothing.
 - WinSCP and rclone upload to a temporary name and rename, which here costs a copy on the storage service for every file and fails above 5 GiB. Turning that off is faster and cheaper, with one trade-off to tell users about: a client that closes a file it gave up on, after a canceled transfer or a local read error, then replaces the existing file with an incomplete one. Users who must never lose an existing file to a failed upload should keep the temporary name for files up to 5 GiB, or upload under another name and rename. See [clients.md](clients.md), which has the settings for each client that is tested.
+- rclone must keep `--sftp-chunk-size` at its default of 32k: with a larger value its downloads fail. Programs built on the same library (`pkg/sftp`) with a larger packet size can get a part of a file without an error. See [clients.md](clients.md#rclone-leave-the-chunk-size-at-32k).
 - Users who come from AWS Transfer Family: [aws-transfer-family.md](aws-transfer-family.md).
 
 ## Checklist
