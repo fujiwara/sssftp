@@ -19,6 +19,8 @@ sssftp is a library. A service operator embeds it in their own server binary and
 
 Decisions and their reasons are recorded in [../ADR/](../ADR/).
 
+For whoever embeds the library, [../production.md](../production.md) is the guide to writing a production server with it.
+
 ## Scope of the proof of concept
 
 Included:
@@ -31,6 +33,9 @@ Included:
 Added since:
 
 - Authentication rate limit, connection limits, idle timeout, graceful shutdown
+- Limits on the open files of a connection, on the uploads of the server, and on the connections, uploads and open files of a tenant
+- Timeouts for calls to S3, and a choice of SSH algorithms
+- Part sizes that the embedding program decides
 - PROXY protocol in the reference server
 - Metrics and traces with OpenTelemetry
 

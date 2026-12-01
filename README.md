@@ -4,7 +4,7 @@ sssftp is an SFTP gateway for existing S3-compatible object storage.
 
 It is a Go library for building an SFTP server whose files are objects in S3 buckets, plus a reference server. Users log in over SFTP and work on their buckets with their own S3 credentials. The gateway has no storage credentials of its own and keeps nothing on local disk.
 
-**Status: proof of concept.** It works against local S3-compatible servers and has not been run in production. Do not expose it to the internet yet.
+**Status: not released yet, and not run in production yet.** It is tested against local S3-compatible servers (versitygw and s3rp) and with the SFTP clients listed below, and it has the limits, timeouts and observability a service needs. The API can still change.
 
 ## Features
 
@@ -13,12 +13,18 @@ It is a Go library for building an SFTP server whose files are objects in S3 buc
 - Authentication is an interface. Your implementation decides who may log in and which S3 credentials they get
 - Uploads are streamed to S3 as multipart uploads through a bounded amount of memory
 - List, stat, read, write, remove, mkdir, rmdir, and rename of files
+- Limits for a multi-tenant service: connections in total and per user, open files per connection, uploads on the server, and connections, uploads and open files per tenant
+- A limit on failed logins, an idle timeout, timeouts for calls to S3, and a shutdown that lets transfers finish
+- Audit events, and metrics and traces with OpenTelemetry
+- SSH algorithms without SHA-1 by default
 
 ## Limitations
 
-- Resume and append of uploads are not supported. A file is always uploaded whole
+- Resume and append of uploads are not supported. A file is always uploaded whole, over one connection
+- An uploaded file appears when the client closes it. An upload that is interrupted stores nothing
 - The largest file that can be uploaded is about 78 GiB (10,000 parts of 8 MiB) by default. A program that embeds the library can raise it with larger parts (`Server.PartSize`), at the cost of memory
 - Directories cannot be renamed. Files larger than 5 GiB cannot be renamed
+- A connection may have 32 files and directories open at once by default
 - Rename is a copy followed by a delete, and is not atomic
 - Permissions, ownership, and times cannot be set. Requests to set them succeed and do nothing
 - Symbolic links and hard links are not supported
@@ -70,6 +76,7 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | `-auth-failure-window` | `1m` | Time window of `-auth-max-failures` |
 | `-debug` | `false` | Enable debug logging, including every SFTP request |
 | `-log-format` | `text` | Log format: `text` or `json` |
+| `-version` | | Show the version and exit |
 
 ### Users for public key authentication
 
@@ -86,17 +93,23 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
         "access_key_id": "...",
         "secret_access_key": "...",
         "use_path_style": true
-      }
+      },
+      "tenant": "acme",
+      "tenant_limits": {"max_connections": 20, "max_uploads": 5, "max_open_files": 50}
     }
   ]
 }
 ```
+
+`tenant` and `tenant_limits` are optional: the limits hold for all users of the tenant together.
 
 This file holds secret access keys in plain text. It is meant for local use.
 
 ## Library
 
 Implement `PublicKeyAuthenticator`, `PasswordAuthenticator`, or both, and run a `Server`.
+
+**[docs/production.md](docs/production.md) is the guide for writing a production server with the library**: authentication, tenants, sizing, load balancers, shutdown, and a checklist.
 
 ```go
 type myAuth struct{}
@@ -134,9 +147,16 @@ A `Session` can name the tenant of its user and the tenant's limits on connectio
 
 `Server.EventHook` receives login and file operation events, for audit logs. `Server.Observer` is told of connections, logins and operations as they happen; the `otelsftp` package turns that into OpenTelemetry metrics and traces. See [docs/design/observability.md](docs/design/observability.md).
 
-## Design
+## Documentation
 
-See [docs/design](docs/design/README.md) for the design and [docs/ADR](docs/ADR) for the decisions behind it.
+| | |
+|---|---|
+| [docs/production.md](docs/production.md) | Writing a production server with the library |
+| [docs/clients.md](docs/clients.md) | The SFTP clients that are tested, and the settings they need |
+| [docs/aws-transfer-family.md](docs/aws-transfer-family.md) | What is the same as AWS Transfer Family and what differs |
+| [docs/load-test.md](docs/load-test.md) | The result of a load test, and what memory to plan for |
+| [docs/design](docs/design/README.md) | The design |
+| [docs/ADR](docs/ADR) | The decisions behind the design |
 
 ## Clients
 
@@ -151,10 +171,6 @@ $ make test-integration-s3rp   # the same against s3rp
 $ ./clients/run.sh       # runs real SFTP clients against sssftp
 $ ./bench/run.sh         # load test: throughput and memory under many transfers
 ```
-
-[docs/load-test.md](docs/load-test.md) has the result of a load test and what memory to plan for.
-
-[docs/aws-transfer-family.md](docs/aws-transfer-family.md) compares sssftp with AWS Transfer Family, for those who come from it.
 
 ## LICENSE
 
