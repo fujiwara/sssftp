@@ -197,22 +197,11 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		return
 	}
 	defer s.limits.release()
-	limiter := s.AuthLimiter
-	if limiter != nil && !limiter.Allow(ctx, &AuthRequest{RemoteAddr: nc.RemoteAddr()}) {
-		logger.InfoContext(ctx, "connection refused by the authentication limit")
-		nc.Close()
-		return
-	}
 
-	// What authentication on this connection came to, for the limiter.
-	// The callback is called by the handshake below, on this goroutine's
-	// behalf, before NewServerConn returns.
-	var user string
-	var publicKeyTried bool
 	// A connection that does not complete the handshake in time is
 	// closed, so that it does not hold a slot of MaxConnections. The
-	// authenticators get the same deadline through their context: a
-	// stalled one must not keep the connection either.
+	// limiter and the authenticators get the same deadline through their
+	// context: a stalled one must not keep the connection either.
 	handshakeTimeout := s.HandshakeTimeout
 	if handshakeTimeout <= 0 {
 		handshakeTimeout = DefaultHandshakeTimeout
@@ -221,6 +210,29 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	defer cancelHandshake()
 	stopHandshakeTimeout := context.AfterFunc(handshakeCtx, func() { nc.Close() })
 	defer stopHandshakeTimeout()
+
+	limiter := s.AuthLimiter
+	if limiter != nil && !limiter.Allow(handshakeCtx, &AuthRequest{RemoteAddr: nc.RemoteAddr()}) {
+		logger.InfoContext(ctx, "connection refused by the authentication limit")
+		nc.Close()
+		return
+	}
+	// record tells the limiter an outcome. It has a deadline of its own:
+	// the handshake's may have passed when a failure is recorded.
+	record := func(user string, success bool) {
+		if limiter == nil {
+			return
+		}
+		recordCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+		defer cancel()
+		limiter.Record(recordCtx, &AuthRequest{User: user, RemoteAddr: nc.RemoteAddr()}, success)
+	}
+
+	// What authentication on this connection came to, for the limiter.
+	// The callback is called by the handshake below, on this goroutine's
+	// behalf, before NewServerConn returns.
+	var user string
+	var publicKeyTried bool
 	cfg, err := s.sshConfig(handshakeCtx)
 	if err != nil {
 		logger.ErrorContext(ctx, "invalid server configuration", "error", err)
@@ -243,8 +255,8 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 			return
 		}
 		logger.InfoContext(ctx, "authentication attempt failed", "user", meta.User(), "method", method)
-		if method == "password" && limiter != nil {
-			limiter.Record(ctx, &AuthRequest{User: meta.User(), RemoteAddr: nc.RemoteAddr()}, false)
+		if method == "password" {
+			record(meta.User(), false)
 		}
 	}
 	conn, chans, reqs, err := ssh.NewServerConn(nc, &connCfg)
@@ -260,15 +272,13 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		// A client may offer several keys before the right one, so
 		// public key attempts count as one failure, and only when the
 		// connection ends without a login.
-		if limiter != nil && publicKeyTried {
-			limiter.Record(ctx, &AuthRequest{User: user, RemoteAddr: nc.RemoteAddr()}, false)
+		if publicKeyTried {
+			record(user, false)
 		}
 		return
 	}
 	defer conn.Close()
-	if limiter != nil {
-		limiter.Record(ctx, &AuthRequest{User: conn.User(), RemoteAddr: nc.RemoteAddr()}, true)
-	}
+	record(conn.User(), true)
 	sess, ok := conn.Permissions.ExtraData[sessionKey{}].(*Session)
 	if !ok {
 		logger.ErrorContext(ctx, "no session after authentication")

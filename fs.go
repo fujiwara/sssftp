@@ -85,6 +85,7 @@ var (
 	_ sftp.FileWriter           = (*handler)(nil)
 	_ sftp.PosixRenameFileCmder = (*handler)(nil)
 	_ sftp.RealPathFileLister   = (*handler)(nil)
+	_ sftp.StatVFSFileCmder     = (*handler)(nil)
 )
 
 func (h *handler) handlers() sftp.Handlers {
@@ -231,6 +232,16 @@ func (h *handler) Filecmd(req *sftp.Request) error {
 		return unsupported("symbolic link")
 	}
 	return unsupported(req.Method)
+}
+
+// StatVFS implements sftp.StatVFSFileCmder. A bucket has no size or free
+// space to report, so the request is refused, as the SFTP library does
+// without this method; it is here so that these requests count for the
+// idle timeout.
+func (h *handler) StatVFS(req *sftp.Request) (*sftp.StatVFS, error) {
+	h.logRequest(req)
+	defer h.act.begin()()
+	return nil, unsupported("statvfs")
 }
 
 // PosixRename implements sftp.PosixRenameFileCmder.
