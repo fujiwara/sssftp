@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/fujiwara/sssftp"
 	"golang.org/x/crypto/ssh"
@@ -36,6 +37,8 @@ type options struct {
 	pathStyle      bool
 	accessKeyLogin bool
 	users          string
+	authFailures   int
+	authWindow     time.Duration
 	debug          bool
 	logFormat      string
 	version        bool
@@ -51,6 +54,8 @@ func parseOptions(args []string) (*options, error) {
 	fl.BoolVar(&o.pathStyle, "path-style", true, "use path-style S3 addressing for access key login")
 	fl.BoolVar(&o.accessKeyLogin, "access-key-login", true, "accept an S3 access key ID and secret access key as user name and password")
 	fl.StringVar(&o.users, "users", "", "path to a JSON file of users for public key authentication")
+	fl.IntVar(&o.authFailures, "auth-max-failures", 10, "failed authentication attempts allowed per remote address within -auth-failure-window; 0 disables the limit")
+	fl.DurationVar(&o.authWindow, "auth-failure-window", time.Minute, "time window of -auth-max-failures")
 	fl.BoolVar(&o.debug, "debug", false, "enable debug logging, including every SFTP request")
 	fl.StringVar(&o.logFormat, "log-format", "text", "log format: text or json")
 	fl.BoolVar(&o.version, "version", false, "show version")
@@ -95,6 +100,9 @@ func run(ctx context.Context, args []string) error {
 	srv := &sssftp.Server{
 		HostKeys: []ssh.Signer{hostKey},
 		Logger:   logger,
+	}
+	if o.authFailures > 0 {
+		srv.AuthLimiter = sssftp.NewMemoryAuthLimiter(o.authFailures, o.authWindow)
 	}
 	if o.accessKeyLogin {
 		srv.PasswordAuthenticator = &sssftp.AccessKeyAuthenticator{

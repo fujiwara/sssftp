@@ -52,6 +52,7 @@ srv := &sssftp.Server{
     HostKeys:               []ssh.Signer{hostKey},
     PublicKeyAuthenticator: myAuth, // optional
     PasswordAuthenticator:  myAuth, // optional
+    AuthLimiter:            sssftp.NewMemoryAuthLimiter(10, time.Minute), // optional
     EventHook:              myHook, // optional
     Logger:                 logger,
 }

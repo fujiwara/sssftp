@@ -85,7 +85,9 @@ func newSigner(t *testing.T) ssh.Signer {
 	return signer
 }
 
-func setup(t *testing.T) *testEnv {
+// setup starts a server in front of a new test bucket. configure, if
+// given, changes the server before it starts.
+func setup(t *testing.T, configure ...func(*sssftp.Server)) *testEnv {
 	t.Helper()
 	endpoint := os.Getenv(envEndpoint)
 	if endpoint == "" {
@@ -143,6 +145,9 @@ func setup(t *testing.T) *testEnv {
 			UsePathStyle: true,
 		},
 		EventHook: env.events,
+	}
+	for _, fn := range configure {
+		fn(srv)
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -423,6 +428,67 @@ func TestLogin(t *testing.T) {
 		}
 		if _, err := conn.Dial("tcp", "127.0.0.1:22"); err == nil {
 			t.Error("port forwarding succeeded")
+		}
+	})
+}
+
+func TestAuthLimit(t *testing.T) {
+	login := func(env *testEnv, auth ssh.AuthMethod, user string) error {
+		conn, err := env.dialSSH(user, auth)
+		if err == nil {
+			conn.Close()
+		}
+		return err
+	}
+
+	t.Run("wrong passwords", func(t *testing.T) {
+		env := setup(t, func(srv *sssftp.Server) {
+			srv.AuthLimiter = sssftp.NewMemoryAuthLimiter(3, time.Hour)
+		})
+		for i := range 3 {
+			if err := login(env, ssh.Password("wrong"), env.accessKey); err == nil {
+				t.Fatalf("login %d with a wrong password succeeded", i+1)
+			}
+		}
+		if err := login(env, ssh.Password(env.secretKey), env.accessKey); err == nil {
+			t.Error("login succeeded after the allowed number of failures")
+		}
+		if err := login(env, ssh.PublicKeys(env.userKey), "alice"); err == nil {
+			t.Error("public key login succeeded after the allowed number of failures")
+		}
+	})
+
+	t.Run("successes are not failures", func(t *testing.T) {
+		env := setup(t, func(srv *sssftp.Server) {
+			srv.AuthLimiter = sssftp.NewMemoryAuthLimiter(3, time.Hour)
+		})
+		for i := range 10 {
+			if err := login(env, ssh.Password(env.secretKey), env.accessKey); err != nil {
+				t.Fatalf("login %d: %v", i+1, err)
+			}
+		}
+	})
+
+	t.Run("several keys offered are one failure at most", func(t *testing.T) {
+		env := setup(t, func(srv *sssftp.Server) {
+			srv.AuthLimiter = sssftp.NewMemoryAuthLimiter(3, time.Hour)
+		})
+		// Four unknown keys and then the right one, as an agent holding
+		// several keys does: a login, and no failure.
+		keys := []ssh.Signer{newSigner(t), newSigner(t), newSigner(t), newSigner(t), env.userKey}
+		for i := range 5 {
+			if err := login(env, ssh.PublicKeys(keys...), "alice"); err != nil {
+				t.Fatalf("login %d offering several keys: %v", i+1, err)
+			}
+		}
+		// Connections that end without a login count once each.
+		for i := range 3 {
+			if err := login(env, ssh.PublicKeys(newSigner(t), newSigner(t)), "alice"); err == nil {
+				t.Fatalf("login %d with unknown keys succeeded", i+1)
+			}
+		}
+		if err := login(env, ssh.PublicKeys(env.userKey), "alice"); err == nil {
+			t.Error("login succeeded after the allowed number of failed connections")
 		}
 	})
 }

@@ -72,7 +72,20 @@ Points the embedding program must take care of:
 
 - The secret access key reaches the gateway in plain text inside the SSH channel. It must not be logged or included in events.
 - A client that does not verify the host key can leak a reusable secret to a man in the middle. Publish the host key fingerprint to users.
-- Each attempt can cause a call to the storage service. Rate limiting of authentication attempts is needed before production use.
+- Each attempt can cause a call to the storage service. Set an `AuthLimiter` ([below](#limiting-attempts)).
+
+## Limiting attempts
+
+`Server.AuthLimiter` limits authentication attempts. It is an interface with two methods: `Allow`, asked before a new connection is served and before each password attempt, and `Record`, told the outcome.
+
+What counts as a failure:
+
+- each wrong password, and
+- once, a connection that ends without a login after a public key was refused. A client may offer several keys before the right one, so refused keys are not counted one by one.
+
+`MemoryAuthLimiter` is the implementation that ships with the library. It allows a remote address a number of failures within a time window and refuses the address while it has that many. A refused attempt is not a failure, and a success does not clear failures.
+
+Its state belongs to one process. Behind a load balancer each instance counts on its own, and the server must see the client's address rather than the balancer's. A deployment that needs one count for all instances implements `AuthLimiter` on a shared store. See [ADR 0018](../ADR/0018-authentication-rate-limit.md).
 
 ## Reference server
 
@@ -80,6 +93,8 @@ Points the embedding program must take care of:
 
 - Public key: a static JSON file (`-users`) that lists users with their authorized keys, home directory, and S3 credentials. The library exposes this as `StaticAuthenticator`.
 - Password: S3 access key login (`-access-key-login`, on by default) against the endpoint given with `-endpoint`.
+
+It uses a `MemoryAuthLimiter` of 10 failures per minute per address (`-auth-max-failures`, `-auth-failure-window`).
 
 ```json
 {
