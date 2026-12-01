@@ -21,7 +21,7 @@ It is a Go library for building an SFTP server whose files are objects in S3 buc
 ## Limitations
 
 - Resume and append of uploads are not supported. A file is always uploaded whole, over one connection
-- An uploaded file appears when the client closes it. An upload that is interrupted stores nothing
+- An uploaded file appears when the client closes it. An upload whose connection is lost stores nothing. A client that closes a file it gave up on stores what it had sent: the gateway cannot tell that close from a complete one
 - The largest file that can be uploaded is about 78 GiB (10,000 parts of 8 MiB) by default. A program that embeds the library can raise it with larger parts (`Server.PartSize`), at the cost of memory
 - Directories cannot be renamed. Files larger than 5 GiB cannot be renamed
 - A connection may have 32 files and directories open at once by default

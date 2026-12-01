@@ -164,14 +164,14 @@ if err := <-served; err != nil && !errors.Is(err, sssftp.ErrServerClosed) {
 }
 ```
 
-`Shutdown` stops accepting connections, closes the ones that have no file open, and waits for the others to close their files. A transfer in progress finishes; a new one is refused. When the context ends, what is left is closed and its uploads are aborted.
+`Shutdown` stops accepting connections, closes the ones that have no file open, and waits for the others to close their files. A transfer in progress finishes; a new one is refused. When the context ends, what is left is closed and its uploads are aborted. `Serve` returns after that, once the aborts have been answered, which can take up to 30 seconds each when the storage service is slow.
 
-Give it as long as your largest transfers take, and tell the orchestrator to wait that long before it kills the process. An upload that is cut off leaves nothing behind, and the client has to send the file again from the start: uploads cannot be resumed.
+Give it as long as your largest transfers take, and tell the orchestrator to wait longer than that before it kills the process, by a minute or so: the aborts come after the deadline of `Shutdown`, and a process that is killed before they are done leaves the parts it had sent on the storage service, where they are charged for until a lifecycle rule removes them. The client of an upload that is cut off has to send the file again from the start: uploads cannot be resumed.
 
 ## Logs, audit and metrics
 
 - **`Logger`** gets diagnostics: refused connections, limits that were reached, failures of the storage service.
-- **`EventHook`** gets one event per login, logout and file operation, with the user, the tenant, the client address, the path and the bytes. It is the audit trail. It is called on the path of the request, so hand events to something that does not block.
+- **`EventHook`** gets one event per login, logout and file operation, with the user, the tenant, the client address, the path, the target of a rename, the bytes, and the error of an operation that failed. It is the audit trail. Setting it replaces the default, which writes the events to `Logger`, so record all of these: `auditLog` in [example_test.go](../example_test.go) does. It is called on the path of the request, so hand events to something that does not block.
 - **`Observer`** is told of connections, logins and operations as they happen. The `otelsftp` package turns that into OpenTelemetry metrics and traces, the calls to S3 included:
 
 ```go
@@ -193,7 +193,7 @@ Worth an alert: operations with the outcome `limit_exceeded` (a limit is too low
 
 - Uploads cannot be resumed or appended to, and a file appears when its upload is complete.
 - Permissions, owners and times cannot be set; requests to set them succeed and do nothing.
-- WinSCP and rclone should be set not to upload to a temporary name. See [clients.md](clients.md), which has the settings for each client that is tested.
+- WinSCP and rclone upload to a temporary name and rename, which here costs a copy on the storage service for every file and fails above 5 GiB. Turning that off is faster and cheaper, with one trade-off to tell users about: a client that closes a file it gave up on, after a canceled transfer or a local read error, then replaces the existing file with an incomplete one. Users who must never lose an existing file to a failed upload should keep the temporary name for files up to 5 GiB, or upload under another name and rename. See [clients.md](clients.md), which has the settings for each client that is tested.
 - Users who come from AWS Transfer Family: [aws-transfer-family.md](aws-transfer-family.md).
 
 ## Checklist

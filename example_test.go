@@ -71,13 +71,34 @@ type auditLog struct {
 	logger *slog.Logger
 }
 
+// HandleEvent replaces the hook that writes events to the Logger, so it
+// records everything an audit needs: who, from where, what, and whether it
+// failed.
 func (a auditLog) HandleEvent(ctx context.Context, ev *sssftp.Event) {
-	a.logger.LogAttrs(ctx, slog.LevelInfo, "sftp",
+	attrs := []slog.Attr{
+		slog.Time("at", ev.Time),
 		slog.String("event", string(ev.Type)),
 		slog.String("user", ev.User),
 		slog.String("tenant", ev.Tenant),
-		slog.String("path", ev.Path),
-	)
+		slog.String("remote_addr", ev.RemoteAddr.String()),
+	}
+	if ev.Path != "" {
+		attrs = append(attrs, slog.String("path", ev.Path))
+	}
+	if ev.Target != "" {
+		attrs = append(attrs, slog.String("target", ev.Target)) // of a rename
+	}
+	if ev.Type == sssftp.EventRead || ev.Type == sssftp.EventWrite {
+		attrs = append(attrs, slog.Int64("bytes", ev.Bytes))
+	}
+	level := slog.LevelInfo
+	if ev.Err != nil {
+		// A failed operation is an event too, and must not read like a
+		// successful one.
+		level = slog.LevelWarn
+		attrs = append(attrs, slog.String("error", ev.Err.Error()))
+	}
+	a.logger.LogAttrs(ctx, level, "sftp", attrs...)
 }
 
 // A server for production: an authenticator of the service, limits, an
