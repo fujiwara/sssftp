@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# seed-objects PREFIX COUNT FILE: stores FILE COUNT times, as PREFIX/f1.bin
+# and so on, in the backend, not through the gateway.
+set -euo pipefail
+seq 1 "$2" | xargs -P 16 -I{} put-object "$1/f{}.bin" "$3"

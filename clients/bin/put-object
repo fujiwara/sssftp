@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# put-object KEY FILE: stores FILE as KEY in the backend, not through the gateway.
+set -euo pipefail
+s3curl "$1" -f -o /dev/null -T "$2"

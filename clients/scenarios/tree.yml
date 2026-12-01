@@ -1,0 +1,21 @@
+desc: Put a directory tree
+vars:
+  client: yaml://${CLIENT_FILE}
+steps:
+  put:
+    exec:
+      command: |
+        DIR=$FIXTURES/tree PREFIX=tree
+        {{ vars.client.verbs.put_tree }}
+    test: current.exit_code == 0
+  stored:
+    desc: every file is in the backend, under the names of the tree
+    exec:
+      command: |
+        same-object tree/f1.txt $FIXTURES/tree/f1.txt
+        same-object tree/sub/s10.txt $FIXTURES/tree/sub/s10.txt
+        same-object tree/sub/deep/d.txt $FIXTURES/tree/sub/deep/d.txt
+        count-objects tree
+    test: |
+      current.exit_code == 0
+      && trim(current.stdout) == string(env.TREE_FILES)

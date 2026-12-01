@@ -1,0 +1,17 @@
+# Tools for the client compatibility run (see run.sh). Scoped to clients/
+# so it does not affect the rest of the repository.
+[settings]
+# a release withdrawn or tampered with is usually found within days
+minimum_release_age = "7d"
+
+[tools]
+"aqua:k1LoW/runn" = "1.11.2"
+"aqua:mikefarah/yq" = "4.54.3"
+"aqua:jqlang/jq" = "1.8.2"
+# runs lib/paramiko_client.py, which pins paramiko itself
+"aqua:astral-sh/uv" = "0.13.9"
+"aqua:rclone/rclone" = "1.76.0"
+# sftp and scp, and the ssh that lftp and sshfs connect through
+"conda:openssh" = "10.6p2"
+"conda:lftp" = "4.9.3"
+"conda:curl" = "8.23.0"

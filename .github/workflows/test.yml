@@ -22,6 +22,11 @@ jobs:
           go-version: ${{ matrix.go }}
         id: go
 
+      # versitygw, the S3-compatible server of the integration tests,
+      # pinned in mise.toml
+      - name: Set up mise
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+
       - name: Build & Test
         run: |
-          go test -race ./...
+          make test-integration

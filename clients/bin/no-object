@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# no-object KEY: the backend holds no object for KEY.
+set -euo pipefail
+status=$(s3curl "$1" -o /dev/null -w '%{http_code}')
+[ "$status" = 404 ] || { echo "$1: status $status, want 404" >&2; exit 1; }

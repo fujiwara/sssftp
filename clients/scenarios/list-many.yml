@@ -1,0 +1,17 @@
+desc: List a directory of more entries than one page of the backend's listing holds
+vars:
+  client: yaml://${CLIENT_FILE}
+steps:
+  seed:
+    desc: the objects are stored in the backend directly
+    exec:
+      command: seed-objects many 1100 $FIXTURES/1k.bin
+    test: current.exit_code == 0
+  list:
+    exec:
+      command: |
+        PREFIX=many
+        {{ vars.client.verbs.list }}
+    test: |
+      current.exit_code == 0
+      && len(split(trim(current.stdout), "\n")) == 1100

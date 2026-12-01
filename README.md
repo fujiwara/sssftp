@@ -53,7 +53,8 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | `-region` | `us-east-1` | S3 region for access key login |
 | `-path-style` | `true` | Use path-style S3 addressing for access key login |
 | `-users` | | Path to a JSON file of users for public key authentication |
-| `-debug` | `false` | Enable debug logging |
+| `-debug` | `false` | Enable debug logging, including every SFTP request |
+| `-log-format` | `text` | Log format: `text` or `json` |
 
 ### Users for public key authentication
 
@@ -120,11 +121,16 @@ func main() {
 
 See [docs/design](docs/design/README.md) for the design and [docs/ADR](docs/ADR) for the decisions behind it.
 
+## Clients
+
+OpenSSH (`sftp`, `scp`), rclone, lftp, curl, Paramiko, PuTTY (`psftp`), sshfs and WinSCP are run against sssftp regularly. See [docs/clients.md](docs/clients.md).
+
 ## Testing
 
 ```console
 $ make test              # unit tests
 $ make test-integration  # starts versitygw and runs all tests
+$ ./clients/run.sh       # runs real SFTP clients against sssftp
 ```
 
 ## LICENSE

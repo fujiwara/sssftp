@@ -1,0 +1,20 @@
+desc: Rename a file
+vars:
+  client: yaml://${CLIENT_FILE}
+steps:
+  put:
+    exec:
+      command: |
+        FILE=$FIXTURES/1k.bin KEY=rename/before.bin
+        {{ vars.client.verbs.put }}
+    test: current.exit_code == 0
+  rename:
+    exec:
+      command: |
+        SRC=rename/before.bin DST=rename/after.bin
+        {{ vars.client.verbs.rename }}
+    test: current.exit_code == 0
+  moved:
+    exec:
+      command: same-object rename/after.bin $FIXTURES/1k.bin && no-object rename/before.bin
+    test: current.exit_code == 0

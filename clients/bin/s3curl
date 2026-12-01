@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# s3curl KEY [curl options...]: a signed request to the backend for KEY of
+# the client's bucket. The helpers read through it, so a check does not
+# rest on the client under test, nor on the gateway.
+set -euo pipefail
+key=$1
+shift
+path=$(jq -rn --arg k "$key" '$k | split("/") | map(@uri) | join("/")')
+exec curl -sS --aws-sigv4 "aws:amz:us-east-1:s3" --user "$ACCESS_KEY:$SECRET_KEY" "$@" \
+    "$BACKEND_ENDPOINT/$BUCKET/$path"

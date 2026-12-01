@@ -1,0 +1,7 @@
+# OpenSSH scp, which transfers over the SFTP protocol since OpenSSH 9.0.
+# It only copies. Public key login.
+name: scp
+verbs:
+  put:      scp -q $SSH_OPTS -P "$PORT" "$FILE" "$USER_NAME@$HOST:/$BUCKET/$KEY"
+  get:      scp -q $SSH_OPTS -P "$PORT" "$USER_NAME@$HOST:/$BUCKET/$KEY" "$OUT"
+  put_tree: scp -q -r $SSH_OPTS -P "$PORT" "$DIR" "$USER_NAME@$HOST:/$BUCKET/$PREFIX"

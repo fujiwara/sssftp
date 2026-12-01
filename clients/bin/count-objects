@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# count-objects PREFIX: prints how many objects the backend holds under
+# PREFIX/, directory markers (keys ending with "/") not counted.
+set -euo pipefail
+prefix=$(jq -rn --arg p "$1/" '$p | @uri')
+count=0 token=""
+while :; do
+    page=$(curl -fsS --aws-sigv4 "aws:amz:us-east-1:s3" --user "$ACCESS_KEY:$SECRET_KEY" \
+        "$BACKEND_ENDPOINT/$BUCKET?list-type=2&prefix=$prefix${token:+&continuation-token=$token}")
+    n=$(grep -o '<Key>[^<]*</Key>' <<< "$page" | grep -vc '/</Key>$' || true)
+    count=$((count + n))
+    token=$(grep -o '<NextContinuationToken>[^<]*' <<< "$page" | sed 's/.*>//' | jq -rR '@uri' || true)
+    [ -n "$token" ] || break
+done
+echo "$count"

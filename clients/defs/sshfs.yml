@@ -1,0 +1,21 @@
+# sshfs: the bucket mounted as a filesystem through FUSE, so the requests
+# are what the kernel and coreutils make of file operations. From the
+# system's package. Public key login.
+name: sshfs
+setup: |
+  mkdir -p "$STATE_DIR/mnt"
+  sshfs "$USER_NAME@$HOST:/$BUCKET" "$STATE_DIR/mnt" -p "$PORT" -F /dev/null \
+      -o IdentityFile="$KEY_FILE" -o IdentitiesOnly=yes \
+      -o UserKnownHostsFile="$KNOWN_HOSTS" -o StrictHostKeyChecking=yes -o BatchMode=yes
+teardown: fusermount3 -u "$STATE_DIR/mnt"
+env:
+  MNT: ${STATE_DIR}/mnt
+verbs:
+  put:      mkdir -p "$(dirname "$MNT/$KEY")" && cp "$FILE" "$MNT/$KEY"
+  get:      cp "$MNT/$KEY" "$OUT"
+  list:     ls -1 "$MNT/$PREFIX"
+  delete:   rm "$MNT/$KEY"
+  rename:   mv "$MNT/$SRC" "$MNT/$DST"
+  mkdir:    mkdir "$MNT/$PREFIX"
+  rmdir:    rmdir "$MNT/$PREFIX"
+  put_tree: cp -r "$DIR" "$MNT/$PREFIX"

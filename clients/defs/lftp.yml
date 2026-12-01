@@ -1,0 +1,13 @@
+# lftp: an SFTP implementation of its own over an ssh it runs. Public key login.
+name: lftp
+env:
+  LFTP: ${LIB}/lftp.sh
+verbs:
+  put:      $LFTP put "$FILE" "$KEY"
+  get:      $LFTP get "$KEY" "$OUT"
+  list:     $LFTP list "$PREFIX"
+  delete:   $LFTP delete "$KEY"
+  rename:   $LFTP rename "$SRC" "$DST"
+  mkdir:    $LFTP mkdir "$PREFIX"
+  rmdir:    $LFTP rmdir "$PREFIX"
+  put_tree: $LFTP put_tree "$DIR" "$PREFIX"

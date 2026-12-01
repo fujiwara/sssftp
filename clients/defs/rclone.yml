@@ -1,0 +1,24 @@
+# rclone's sftp backend: github.com/pkg/sftp as the client, with rclone's
+# own request patterns. Password login, with rclone's defaults otherwise.
+name: rclone
+setup: |
+  cat > "$STATE_DIR/rclone.conf" <<CONF
+  [sssftp]
+  type = sftp
+  host = $HOST
+  port = $PORT
+  user = $ACCESS_KEY
+  pass = $(rclone obscure "$SECRET_KEY")
+  known_hosts_file = $KNOWN_HOSTS
+  CONF
+env:
+  RCLONE_CONFIG: ${STATE_DIR}/rclone.conf
+verbs:
+  put:      rclone copyto "$FILE" "sssftp:/$BUCKET/$KEY"
+  get:      rclone copyto "sssftp:/$BUCKET/$KEY" "$OUT"
+  list:     rclone lsf "sssftp:/$BUCKET/$PREFIX"
+  delete:   rclone deletefile "sssftp:/$BUCKET/$KEY"
+  rename:   rclone moveto "sssftp:/$BUCKET/$SRC" "sssftp:/$BUCKET/$DST"
+  mkdir:    rclone mkdir "sssftp:/$BUCKET/$PREFIX"
+  rmdir:    rclone rmdir "sssftp:/$BUCKET/$PREFIX"
+  put_tree: rclone copy "$DIR" "sssftp:/$BUCKET/$PREFIX"

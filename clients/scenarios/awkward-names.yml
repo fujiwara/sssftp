@@ -1,0 +1,30 @@
+desc: Put a file whose name has a space, non-ASCII characters and a plus sign
+vars:
+  client: yaml://${CLIENT_FILE}
+steps:
+  put:
+    exec:
+      command: |
+        FILE=$FIXTURES/1k.bin KEY='awkward/sp ace 日本語+plus.bin'
+        {{ vars.client.verbs.put }}
+    test: current.exit_code == 0
+  stored:
+    exec:
+      command: same-object 'awkward/sp ace 日本語+plus.bin' $FIXTURES/1k.bin
+    test: current.exit_code == 0
+  rename:
+    exec:
+      command: |
+        SRC='awkward/sp ace 日本語+plus.bin' DST='awkward/re named 日本語+plus.bin'
+        {{ vars.client.verbs.rename }}
+    test: current.exit_code == 0
+  get:
+    exec:
+      command: |
+        KEY='awkward/re named 日本語+plus.bin' OUT=$OUT_DIR/awkward.bin
+        {{ vars.client.verbs.get }}
+    test: current.exit_code == 0
+  same:
+    exec:
+      command: cmp $FIXTURES/1k.bin $OUT_DIR/awkward.bin
+    test: current.exit_code == 0

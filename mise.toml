@@ -1,0 +1,4 @@
+# Tools the Makefile and the workflows need.
+[tools]
+# the local S3-compatible server of the integration tests (make test-integration)
+"aqua:versity/versitygw" = "1.11.0"

@@ -1,0 +1,57 @@
+desc: Make a directory, use it, and remove it
+vars:
+  client: yaml://${CLIENT_FILE}
+steps:
+  mkdir:
+    exec:
+      command: |
+        PREFIX=dirs
+        {{ vars.client.verbs.mkdir }}
+        PREFIX=dirs/sub
+        {{ vars.client.verbs.mkdir }}
+    test: current.exit_code == 0
+  listed:
+    desc: the empty directory is listed in its parent
+    exec:
+      command: |
+        PREFIX=dirs
+        {{ vars.client.verbs.list }}
+    test: |
+      current.exit_code == 0
+      && current.stdout contains "sub"
+  put:
+    exec:
+      command: |
+        FILE=$FIXTURES/1k.bin KEY=dirs/sub/file.bin
+        {{ vars.client.verbs.put }}
+    test: current.exit_code == 0
+  list:
+    exec:
+      command: |
+        PREFIX=dirs/sub
+        {{ vars.client.verbs.list }}
+    test: |
+      current.exit_code == 0
+      && current.stdout contains "file.bin"
+      && len(split(trim(current.stdout), "\n")) == 1
+  delete:
+    exec:
+      command: |
+        KEY=dirs/sub/file.bin
+        {{ vars.client.verbs.delete }}
+    test: current.exit_code == 0
+  deleted:
+    exec:
+      command: no-object dirs/sub/file.bin
+    test: current.exit_code == 0
+  rmdir:
+    exec:
+      command: |
+        PREFIX=dirs/sub
+        {{ vars.client.verbs.rmdir }}
+    test: current.exit_code == 0
+  removed:
+    desc: the directory's marker object is gone
+    exec:
+      command: no-object dirs/sub/
+    test: current.exit_code == 0

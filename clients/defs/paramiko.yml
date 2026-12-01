@@ -1,0 +1,14 @@
+# Paramiko: the SSH and SFTP library most Python programs use (its version
+# is pinned in lib/paramiko_client.py). Password login.
+name: paramiko
+env:
+  PARAMIKO: uv run --quiet ${LIB}/paramiko_client.py
+verbs:
+  put:      $PARAMIKO put "$FILE" "$KEY"
+  get:      $PARAMIKO get "$KEY" "$OUT"
+  list:     $PARAMIKO list "$PREFIX"
+  delete:   $PARAMIKO delete "$KEY"
+  rename:   $PARAMIKO rename "$SRC" "$DST"
+  mkdir:    $PARAMIKO mkdir "$PREFIX"
+  rmdir:    $PARAMIKO rmdir "$PREFIX"
+  put_tree: $PARAMIKO put_tree "$DIR" "$PREFIX"

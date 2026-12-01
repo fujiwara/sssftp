@@ -1,0 +1,21 @@
+desc: Put a file over an existing, longer one
+vars:
+  client: yaml://${CLIENT_FILE}
+steps:
+  first:
+    exec:
+      command: |
+        FILE=$FIXTURES/2k.bin KEY=overwrite/file.bin
+        {{ vars.client.verbs.put }}
+    test: current.exit_code == 0
+  second:
+    exec:
+      command: |
+        FILE=$FIXTURES/1k.bin KEY=overwrite/file.bin
+        {{ vars.client.verbs.put }}
+    test: current.exit_code == 0
+  stored:
+    desc: nothing of the first file is left
+    exec:
+      command: same-object overwrite/file.bin $FIXTURES/1k.bin
+    test: current.exit_code == 0

@@ -6,6 +6,7 @@
 |---|---|---|
 | Unit tests | Path resolver, upload reordering and part assembly, read window | No |
 | Integration tests | A real `sssftp.Server` on a local port, driven by the `github.com/pkg/sftp` client, against an S3-compatible server | Yes |
+| Client compatibility run | The reference server, driven by real SFTP client programs. See [below](#client-compatibility-run) | Yes |
 
 The upload logic is tested mostly at the unit level with a fake S3 API, because out-of-order and limit cases are hard to produce reliably through a real client.
 
@@ -42,6 +43,26 @@ Each test creates its own bucket and removes it afterwards.
 
 - Password: S3 access key login with the storage server's own access key and secret.
 - Public key: a `StaticAuthenticator` user that carries the same credentials.
+
+## Client compatibility run
+
+`clients/run.sh` runs real SFTP clients (OpenSSH, rclone, lftp, curl, Paramiko, PuTTY, sshfs, WinSCP) through common scenarios against the reference server in front of versitygw. It is modelled on the client compatibility run of [fujiwara/s3rp](https://github.com/fujiwara/s3rp). See [ADR 0015](../ADR/0015-client-compatibility-run.md).
+
+- Scenarios are client-independent [runn](https://github.com/k1LoW/runn) runbooks. A client definition says how that client does each verb (put, get, list, and so on).
+- Results are checked in the backend directly, not through the client under test.
+- `clients/expected.tsv` lists every scenario expected to fail, with the reason. The run fails on an unlisted failure and on a listed scenario that passes.
+- The report shows, for each client, its SSH version string and the SFTP requests it sent. The reference server logs every request at debug level for this.
+
+How to run it and how to add a client is in [clients/README.md](../../clients/README.md). What it found is in [docs/clients.md](../clients.md).
+
+## Continuous integration
+
+| Workflow | When | What |
+|---|---|---|
+| `test` | every push and pull request | Unit and integration tests against versitygw (`make test-integration`), on each supported Go version |
+| `clients` | weekly, on demand, and on pull requests that touch `clients/` | The client compatibility run |
+
+versitygw and the clients that mise can install are pinned in `mise.toml` and `clients/mise.toml`.
 
 ## Known differences of versitygw
 

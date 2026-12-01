@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# same-object KEY FILE: the object the backend holds for KEY has FILE's bytes.
+set -euo pipefail
+s3curl "$1" -f | cmp - "$2"

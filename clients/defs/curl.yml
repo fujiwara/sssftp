@@ -1,0 +1,13 @@
+# curl: libssh2 for both SSH and SFTP. It has no recursive upload.
+# Password login.
+name: curl
+env:
+  CURL: ${LIB}/curl.sh
+verbs:
+  put:    $CURL put "$FILE" "$KEY"
+  get:    $CURL get "$KEY" "$OUT"
+  list:   $CURL list "$PREFIX"
+  delete: $CURL delete "$KEY"
+  rename: $CURL rename "$SRC" "$DST"
+  mkdir:  $CURL mkdir "$PREFIX"
+  rmdir:  $CURL rmdir "$PREFIX"

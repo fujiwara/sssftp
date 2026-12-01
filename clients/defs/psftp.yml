@@ -1,0 +1,14 @@
+# PuTTY's psftp: PuTTY's own SSH and SFTP, the same code as WinSCP's
+# transport. From the system's package (putty-tools). Password login.
+name: psftp
+env:
+  PSFTP: ${LIB}/psftp.sh
+verbs:
+  put:      $PSFTP put "$FILE" "$KEY"
+  get:      $PSFTP get "$KEY" "$OUT"
+  list:     $PSFTP list "$PREFIX"
+  delete:   $PSFTP delete "$KEY"
+  rename:   $PSFTP rename "$SRC" "$DST"
+  mkdir:    $PSFTP mkdir "$PREFIX"
+  rmdir:    $PSFTP rmdir "$PREFIX"
+  put_tree: $PSFTP put_tree "$DIR" "$PREFIX"
