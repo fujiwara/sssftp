@@ -115,6 +115,9 @@ func (a *AccessKeyAuthenticator) AuthenticatePassword(ctx context.Context, req *
 
 // VerifyByListBuckets verifies the credentials of sess by calling ListBuckets.
 func VerifyByListBuckets(ctx context.Context, sess *Session) error {
-	_, err := newS3Client(sess, nil).ListBuckets(ctx, &s3.ListBucketsInput{MaxBuckets: aws.Int32(1)})
+	// The call is bounded by ctx, which the Server gives the deadline of
+	// the handshake.
+	client := newS3Client(sess, s3Settings{stallTimeout: DefaultS3StallTimeout})
+	_, err := client.ListBuckets(ctx, &s3.ListBucketsInput{MaxBuckets: aws.Int32(1)})
 	return err
 }

@@ -61,6 +61,22 @@ type Server struct {
 	// Observer is told what the server does, for metrics and traces.
 	// See the otelsftp package.
 	Observer Observer
+	// S3Timeout bounds each call to S3 that carries no object data and is
+	// answered at once: head, list, delete, and the start and the abort
+	// of a multipart upload. All attempts of a call count. If zero,
+	// DefaultS3Timeout is used; a negative value means no bound.
+	S3Timeout time.Duration
+	// S3StallTimeout fails a call to S3 when no byte has been sent or
+	// received on its connection for this long. It is what ends a
+	// transfer that has stalled, and it must be longer than S3 takes to
+	// answer its slowest request in silence, which is the completion of a
+	// large multipart upload or the copy of a large object. If zero,
+	// DefaultS3StallTimeout is used; a negative value means no check. It
+	// has no effect if ConfigureS3 sets an HTTP client.
+	S3StallTimeout time.Duration
+	// S3MaxAttempts is how often a call to S3 is attempted before it
+	// fails. If zero, the SDK decides, which makes three attempts.
+	S3MaxAttempts int
 	// ConfigureS3 changes the options of the S3 client made for each
 	// connection, after the Session has been applied to them. It is the
 	// place for tracing and metrics of the S3 calls, retries, and an HTTP
@@ -245,6 +261,22 @@ func (s *Server) logger() *slog.Logger {
 		return s.Logger
 	}
 	return slog.Default()
+}
+
+func (s *Server) s3Settings() s3Settings {
+	st := s3Settings{
+		timeout:      s.S3Timeout,
+		stallTimeout: s.S3StallTimeout,
+		maxAttempts:  s.S3MaxAttempts,
+		configure:    s.ConfigureS3,
+	}
+	if st.timeout == 0 {
+		st.timeout = DefaultS3Timeout
+	}
+	if st.stallTimeout == 0 {
+		st.stallTimeout = DefaultS3StallTimeout
+	}
+	return st
 }
 
 func (s *Server) observer() Observer {
@@ -543,9 +575,10 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	emit(&Event{Type: EventLogin, ClientVersion: string(conn.ClientVersion())})
 	defer emit(&Event{Type: EventLogout})
 
+	st := s.s3Settings()
 	h := &handler{
 		ctx:       ctx,
-		client:    newS3Client(sess, s.ConfigureS3),
+		client:    withQuickTimeout(newS3Client(sess, st), st.timeout),
 		resolver:  pathStyleResolver{},
 		uploadCfg: s.uploadConfig(),
 		emit:      emit,
