@@ -44,12 +44,36 @@ requests it sent.
   with a category and the reason. A run fails on an unlisted failure and
   on a listed scenario that passes. `expected-s3rp.tsv` is the list for
   `BACKEND=s3rp`.
+- `bump.sh` — bumps every pin (see Versions).
 - `mise.toml` — runn, yq, jq and the clients mise can install, pinned.
   The backends are pinned in the repository's `mise.toml`.
   WinSCP is downloaded by its definition's `setup` through `bin/fetch`,
   pinned there by URL and SHA-256. Paramiko is pinned in
   `lib/paramiko_client.py`. sshfs and psftp are the runner's packages and
   are not pinned.
+
+## Versions
+
+Everything the run uses is pinned to an exact version, except sshfs and
+psftp, which are the runner's packages:
+
+| What | Where it is pinned |
+|---|---|
+| runn, yq, jq, uv, rclone, OpenSSH, lftp, curl | `clients/mise.toml` |
+| versitygw, the s3rp harness | `mise.toml` of the repository |
+| Paramiko | `lib/paramiko_client.py` |
+| WinSCP | `defs/winscp.yml` and `defs/winscp-direct.yml`, by URL and SHA-256 |
+
+`./clients/bump.sh` bumps every pin to the latest release, and a run after
+it says whether the bump holds. A release is held back for a week
+(`minimum_release_age` in `mise.toml`, which the script applies to the
+pins outside it too): one that is withdrawn or tampered with is usually
+found within days. A pin is never moved back.
+
+The weekly `clients-bump` workflow runs the script and opens a pull
+request, or updates the one it opened before. The checks of a pull request
+that a workflow opened wait for a person: approve them there, and merge
+once the `test` and `clients` runs have passed.
 
 ## Logins
 

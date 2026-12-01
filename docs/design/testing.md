@@ -69,8 +69,9 @@ How to run it and how to add a client is in [clients/README.md](../../clients/RE
 |---|---|---|
 | `test` | every push and pull request | Unit and integration tests against versitygw and against s3rp, on each supported Go version |
 | `clients` | weekly, on demand, and on pull requests that touch `clients/` | The client compatibility run, once per backend |
+| `clients-bump` | weekly and on demand | Bumps the pinned versions of the clients and the backends, as one pull request for a person to approve and merge |
 
-The backends and the clients that mise can install are pinned in `mise.toml` and `clients/mise.toml`.
+The backends and the clients that mise can install are pinned in `mise.toml` and `clients/mise.toml`. How the pins are bumped is in [clients/README.md](../../clients/README.md#versions) and [ADR 0028](../ADR/0028-pins-bumped-by-a-weekly-pull-request.md).
 
 ## Known differences between the backends
 
