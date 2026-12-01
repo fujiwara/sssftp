@@ -1,0 +1,166 @@
+// Command load runs many SFTP transfers at once against a gateway and
+// reports how long they took. See bench/README.md.
+//
+// Each connection uploads one file of the given size, or downloads the one
+// an earlier upload left. The data is pseudo-random and made on the fly,
+// so the load program itself needs little memory and no disk.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+type result struct {
+	Mode        string  `json:"mode"`
+	Connections int     `json:"connections"`
+	FileBytes   int64   `json:"file_bytes"`
+	Seconds     float64 `json:"seconds"`
+	MiBPerSec   float64 `json:"mib_per_second"`
+	Failed      int     `json:"failed"`
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	var (
+		addr     = flag.String("addr", "127.0.0.1:2222", "address of the gateway")
+		user     = flag.String("user", "", "user name (the access key ID)")
+		password = flag.String("password", "", "password (the secret access key)")
+		hostKey  = flag.String("host-key", "", "file with the public host key of the gateway, in authorized_keys format")
+		dir      = flag.String("dir", "", "remote directory for the files, such as /bucket/load")
+		conns    = flag.Int("connections", 1, "connections, each transferring one file")
+		size     = flag.Int64("size", 64<<20, "size of each file in bytes")
+		mode     = flag.String("mode", "upload", "upload or download")
+	)
+	flag.Parse()
+	if *mode != "upload" && *mode != "download" {
+		return fmt.Errorf("invalid -mode %q", *mode)
+	}
+	keyLine, err := os.ReadFile(*hostKey)
+	if err != nil {
+		return err
+	}
+	key, _, _, _, err := ssh.ParseAuthorizedKey(keyLine)
+	if err != nil {
+		return fmt.Errorf("host key: %w", err)
+	}
+	cfg := &ssh.ClientConfig{
+		User:            *user,
+		Auth:            []ssh.AuthMethod{ssh.Password(*password)},
+		HostKeyCallback: ssh.FixedHostKey(key),
+		Timeout:         30 * time.Second,
+	}
+
+	// Connect first, so that what is timed is the transfers.
+	clients := make([]*sftp.Client, *conns)
+	for i := range clients {
+		conn, err := ssh.Dial("tcp", *addr, cfg)
+		if err != nil {
+			return fmt.Errorf("connection %d: %w", i, err)
+		}
+		defer conn.Close()
+		// writes in flight at once, as OpenSSH sends them
+		c, err := sftp.NewClient(conn, sftp.UseConcurrentWrites(true))
+		if err != nil {
+			return fmt.Errorf("connection %d: %w", i, err)
+		}
+		defer c.Close()
+		clients[i] = c
+	}
+
+	start := time.Now()
+	errs := make([]error, *conns)
+	var wg sync.WaitGroup
+	for i, c := range clients {
+		wg.Go(func() {
+			path := fmt.Sprintf("%s/file-%04d.bin", *dir, i)
+			if *mode == "upload" {
+				errs[i] = upload(c, path, *size, uint64(i))
+			} else {
+				errs[i] = download(c, path, *size)
+			}
+		})
+	}
+	wg.Wait()
+	elapsed := time.Since(start).Seconds()
+
+	res := result{Mode: *mode, Connections: *conns, FileBytes: *size, Seconds: elapsed}
+	for i, err := range errs {
+		if err != nil {
+			res.Failed++
+			fmt.Fprintf(os.Stderr, "connection %d: %v\n", i, err)
+		}
+	}
+	res.MiBPerSec = float64(*size) * float64(*conns-res.Failed) / (1 << 20) / elapsed
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	if res.Failed > 0 {
+		return fmt.Errorf("%d of %d transfers failed", res.Failed, *conns)
+	}
+	return nil
+}
+
+func upload(c *sftp.Client, path string, size int64, seed uint64) error {
+	f, err := c.Create(path)
+	if err != nil {
+		return err
+	}
+	// ReadFrom needs the size to send writes concurrently.
+	src := &sizedReader{r: io.LimitReader(rand.NewChaCha8([32]byte{byte(seed), byte(seed >> 8)}), size), n: size}
+	if _, err := f.ReadFrom(src); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func download(c *sftp.Client, path string, size int64) error {
+	f, err := c.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	n, err := f.WriteTo(io.Discard)
+	if err != nil {
+		return err
+	}
+	if n != size {
+		return fmt.Errorf("read %d bytes, want %d", n, size)
+	}
+	return nil
+}
+
+// sizedReader is a reader of a known length, which the SFTP client asks for
+// through Len.
+type sizedReader struct {
+	r io.Reader
+	n int64
+}
+
+func (s *sizedReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	s.n -= int64(n)
+	if s.n < 0 {
+		return n, errors.New("read past the announced size")
+	}
+	return n, err
+}
+
+func (s *sizedReader) Len() int { return int(s.n) }

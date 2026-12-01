@@ -145,7 +145,10 @@ $ make test              # unit tests
 $ make test-integration  # starts versitygw and runs all tests
 $ make test-integration-s3rp   # the same against s3rp
 $ ./clients/run.sh       # runs real SFTP clients against sssftp
+$ ./bench/run.sh         # load test: throughput and memory under many transfers
 ```
+
+[docs/load-test.md](docs/load-test.md) has the result of a load test and what memory to plan for.
 
 ## LICENSE
 

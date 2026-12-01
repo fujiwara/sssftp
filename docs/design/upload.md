@@ -61,6 +61,8 @@ Memory per open file is bounded by:
 
 When all upload slots are busy, `WriteAt` blocks until one frees up. The SFTP client then slows down through the normal SSH flow control.
 
+This bounds the buffers of an upload, not the memory of the process: measured, an upload costs 20 to 65 MiB of resident memory with the defaults, the more the larger and faster it is. See [load-test.md](../load-test.md).
+
 Both limits are `Server` settings. The defaults are an upload concurrency of 2 and a reorder buffer of 16 MiB, which with parts of 8 MiB bounds one upload at about 40 MiB: the part being filled, two parts being uploaded, and the reorder buffer. See [ADR 0014](../ADR/0014-upload-buffer-defaults.md).
 
 ## Unsupported write patterns

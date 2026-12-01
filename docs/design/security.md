@@ -50,7 +50,7 @@ The library implements the strict key exchange extension against the Terrapin at
 
 Sessions are limited because each can hold files open, and with them memory.
 
-There is no limit on the files one session has open. The SFTP library allows any number, and each upload can hold about 40 MiB. One connection can therefore use sessions × open uploads × 40 MiB. A deployment exposed to users it does not trust needs `MaxConnections` and a memory limit on the process.
+There is no limit on the files one session has open. The SFTP library allows any number, and each upload can hold about 40 MiB. One connection can therefore use sessions × open uploads × 40 MiB. A deployment exposed to users it does not trust needs `MaxConnections` and a memory limit on the process. [load-test.md](../load-test.md) has what to plan for: about 65 MiB for every upload that can run at once.
 
 ## Isolation between users
 
