@@ -36,7 +36,8 @@ gateway started for that phase:
 3. The time from the first transfer starting to the last one ending gives
    the throughput. The peak resident set size of the gateway process
    (`VmHWM` in `/proc/<pid>/status`) gives the memory. The report also
-   has the processor time the gateway used for the transfers, and the
+   has the processor time the gateway used for the transfers, which the
+   load program reads from `/proc` when they start and end, and the
    most it held in files it had deleted and kept open, which a server
    that passes transfers through temporary files uses in place of memory.
 

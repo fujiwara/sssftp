@@ -137,7 +137,9 @@ watch_temp() {
         # The sizes of the open files that have no name left. Not their
         # blocks: those are allocated when the data is written back, which
         # can be after the transfer.
-        bytes=$(find -L "/proc/$pid/fd" -maxdepth 1 -type f -links 0 -printf '%s\n' 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')
+        # find fails when a file is closed while it looks, which is no
+        # reason to stop sampling
+        bytes=$( (find -L "/proc/$pid/fd" -maxdepth 1 -type f -links 0 -printf '%s\n' 2>/dev/null || true) | awk '{ n += $1 } END { print n + 0 }')
         if [ "$bytes" -gt "$peak" ]; then
             peak=$bytes
             echo $((peak / 1048576)) > "$WORK/temp.peak"
@@ -153,28 +155,23 @@ stop_gateway() {
     gateway_pid=""
     grep -v '^gc [0-9]' "$WORK/gateway.err" >> "$WORK/sssftp.log" || true
 }
-# the processor time the gateway has used so far, in seconds
-cpu_seconds() {
-    awk -v hz="$(getconf CLK_TCK)" '{ sub(/.*\) /, ""); printf "%.1f", ($12 + $13) / hz }' "/proc/$gateway_pid/stat"
-}
 # the peak resident memory of the gateway so far, in MiB
 peak_mib() { awk '/^VmHWM:/ { printf "%d", $2 / 1024 }' "/proc/$gateway_pid/status"; }
 
 # One phase: a fresh gateway, the transfers, and what they cost.
 phase() { # MODE CONNECTIONS MIB
-    local mode=$1 conns=$2 mib=$3 out idle seconds rate peak cpu cpu0 temp
+    local mode=$1 conns=$2 mib=$3 out idle seconds rate peak cpu temp
     start_gateway
     idle=$(peak_mib)
-    cpu0=$(cpu_seconds)
     out=$("$WORK/load" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
         -host-key "$HOST_KEY_PUB" -dir "$REMOTE_DIR" -connections "$conns" \
-        -size $((mib * 1024 * 1024)) -mode "$mode")
+        -size $((mib * 1024 * 1024)) -mode "$mode" -server-pid "$gateway_pid" -clk-tck "$(getconf CLK_TCK)")
     # each on a line of its own, so that a failure ends the run and no row
     # is written with a figure missing
     seconds=$(jq -er '.seconds * 10 | round / 10' <<<"$out")
     rate=$(jq -er '.mib_per_second | round' <<<"$out")
     peak=$(peak_mib)
-    cpu=$(awk -v a="$(cpu_seconds)" -v b="$cpu0" 'BEGIN { printf "%.1f", a - b }')
+    cpu=$(jq -er '.server_cpu_seconds * 10 | round / 10' <<<"$out")
     temp=$(peak_temp_mib)
     [ -n "$idle" ] && [ -n "$peak" ] && [ -n "$cpu" ] || { echo "could not read the figures of the gateway" >&2; exit 1; }
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$conns" "$mib" "$seconds" "$rate" "$idle" "$peak" "$cpu" "$temp" >> "$WORK/results.tsv"
@@ -184,17 +181,16 @@ phase() { # MODE CONNECTIONS MIB
 # One phase of small files: every connection transfers several, one after
 # another.
 small_phase() { # MODE CONNECTIONS FILES KIB
-    local mode=$1 conns=$2 files=$3 kib=$4 out idle seconds rate peak cpu cpu0 temp
+    local mode=$1 conns=$2 files=$3 kib=$4 out idle seconds rate peak cpu temp
     start_gateway
     idle=$(peak_mib)
-    cpu0=$(cpu_seconds)
     out=$("$WORK/load" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
         -host-key "$HOST_KEY_PUB" -dir "$REMOTE_DIR" -connections "$conns" \
-        -files "$files" -size $((kib * 1024)) -mode "$mode")
+        -files "$files" -size $((kib * 1024)) -mode "$mode" -server-pid "$gateway_pid" -clk-tck "$(getconf CLK_TCK)")
     seconds=$(jq -er '.seconds * 10 | round / 10' <<<"$out")
     rate=$(jq -er '.files_per_second | round' <<<"$out")
     peak=$(peak_mib)
-    cpu=$(awk -v a="$(cpu_seconds)" -v b="$cpu0" 'BEGIN { printf "%.1f", a - b }')
+    cpu=$(jq -er '.server_cpu_seconds * 10 | round / 10' <<<"$out")
     temp=$(peak_temp_mib)
     [ -n "$idle" ] && [ -n "$peak" ] && [ -n "$cpu" ] || { echo "could not read the figures of the gateway" >&2; exit 1; }
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$conns" "$files" "$kib" "$seconds" "$rate" "$idle" "$peak" "$cpu" "$temp" >> "$WORK/small.tsv"
@@ -205,17 +201,16 @@ small_phase() { # MODE CONNECTIONS FILES KIB
 # own. Besides the memory, what the gateway spends on it: processor time,
 # and garbage collections.
 churn_phase() { # WORKERS FILES KIB
-    local conns=$1 files=$2 kib=$3 out idle seconds rate peak cpu cpu0 gcs
+    local conns=$1 files=$2 kib=$3 out idle seconds rate peak cpu gcs
     start_gateway
     idle=$(peak_mib)
-    cpu0=$(cpu_seconds)
     out=$("$WORK/load" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
         -host-key "$HOST_KEY_PUB" -dir "$REMOTE_DIR" -connections "$conns" \
-        -files "$files" -size $((kib * 1024)) -mode upload -reconnect)
+        -files "$files" -size $((kib * 1024)) -mode upload -reconnect -server-pid "$gateway_pid" -clk-tck "$(getconf CLK_TCK)")
     seconds=$(jq -er '.seconds * 10 | round / 10' <<<"$out")
     rate=$(jq -er '.files_per_second | round' <<<"$out")
     peak=$(peak_mib)
-    cpu=$(awk -v a="$(cpu_seconds)" -v b="$cpu0" 'BEGIN { printf "%.1f", a - b }')
+    cpu=$(jq -er '.server_cpu_seconds * 10 | round / 10' <<<"$out")
     gcs=$(grep -c '^gc [0-9]' "$WORK/gateway.err" || true)
     [ -n "$idle" ] && [ -n "$peak" ] && [ -n "$cpu" ] || { echo "could not read the figures of the gateway" >&2; exit 1; }
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$conns" "$files" "$kib" "$seconds" "$rate" "$peak" "$cpu" "$gcs" >> "$WORK/churn.tsv"

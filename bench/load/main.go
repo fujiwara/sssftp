@@ -14,6 +14,8 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +32,9 @@ type result struct {
 	MiBPerSec   float64 `json:"mib_per_second"`
 	FilesPerSec float64 `json:"files_per_second"`
 	Failed      int     `json:"failed"`
+	// ServerCPUSeconds is the processor time the server used while the
+	// transfers ran, if -server-pid names it.
+	ServerCPUSeconds float64 `json:"server_cpu_seconds"`
 }
 
 func main() {
@@ -52,6 +57,8 @@ func run() error {
 		size     = flag.Int64("size", 64<<20, "size of each file in bytes")
 		mode     = flag.String("mode", "upload", "upload, download, or idle: connect, start an SFTP session, and do nothing")
 		hold     = flag.Duration("hold", 5*time.Second, "how long the connections are kept in idle mode")
+		srvPID   = flag.Int("server-pid", 0, "process ID of the server, to report the processor time it uses while the transfers run (Linux)")
+		clkTck   = flag.Float64("clk-tck", 100, "clock ticks per second of the system, as getconf CLK_TCK prints it")
 	)
 	flag.Parse()
 	if *mode != "upload" && *mode != "download" && *mode != "idle" {
@@ -70,7 +77,7 @@ func run() error {
 		Auth:            []ssh.AuthMethod{ssh.Password(*password)},
 		HostKeyCallback: ssh.FixedHostKey(key),
 		// a server with several host keys must offer the one that is given
-		HostKeyAlgorithms: []string{key.Type()},
+		HostKeyAlgorithms: hostKeyAlgorithms(key),
 		Timeout:           30 * time.Second,
 	}
 
@@ -116,6 +123,12 @@ func run() error {
 		return json.NewEncoder(os.Stdout).Encode(result{Mode: *mode, Connections: *conns, Seconds: hold.Seconds()})
 	}
 
+	// What the server spends from here on is spent on the transfers: the
+	// connections are logged in, unless -reconnect makes logins part of it.
+	cpu0, err := cpuSeconds(*srvPID, *clkTck)
+	if err != nil {
+		return err
+	}
 	start := time.Now()
 	errs := make([]error, *conns)
 	var wg sync.WaitGroup
@@ -145,8 +158,12 @@ func run() error {
 	}
 	wg.Wait()
 	elapsed := time.Since(start).Seconds()
+	cpu1, err := cpuSeconds(*srvPID, *clkTck)
+	if err != nil {
+		return err
+	}
 
-	res := result{Mode: *mode, Connections: *conns, Files: *files, FileBytes: *size, Seconds: elapsed}
+	res := result{Mode: *mode, Connections: *conns, Files: *files, FileBytes: *size, Seconds: elapsed, ServerCPUSeconds: cpu1 - cpu0}
 	for i, err := range errs {
 		if err != nil {
 			res.Failed++
@@ -164,6 +181,44 @@ func run() error {
 		return fmt.Errorf("%d of %d transfers failed", res.Failed, *conns)
 	}
 	return nil
+}
+
+// hostKeyAlgorithms returns the algorithms a server may prove the given
+// host key with. A server with several host keys must offer this one, and
+// an RSA key is not signed for with SHA-1, which its type name stands for.
+func hostKeyAlgorithms(key ssh.PublicKey) []string {
+	switch key.Type() {
+	case ssh.KeyAlgoRSA:
+		return []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512}
+	case ssh.CertAlgoRSAv01:
+		return []string{ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01}
+	}
+	return []string{key.Type()}
+}
+
+// cpuSeconds returns the processor time the process has used so far, in
+// user and system mode, from /proc. It is zero for no process.
+func cpuSeconds(pid int, clkTck float64) (float64, error) {
+	if pid == 0 {
+		return 0, nil
+	}
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	// The fields after the command, which is in parentheses and may have
+	// spaces: the state is the first, utime and stime the 12th and 13th.
+	_, rest, ok := strings.Cut(string(b), ") ")
+	fields := strings.Fields(rest)
+	if !ok || len(fields) < 13 {
+		return 0, fmt.Errorf("unexpected /proc/%d/stat", pid)
+	}
+	utime, err1 := strconv.ParseFloat(fields[11], 64)
+	stime, err2 := strconv.ParseFloat(fields[12], 64)
+	if err := errors.Join(err1, err2); err != nil {
+		return 0, fmt.Errorf("/proc/%d/stat: %w", pid, err)
+	}
+	return (utime + stime) / clkTck, nil
 }
 
 func upload(c *sftp.Client, path string, size int64, seed uint64) error {
