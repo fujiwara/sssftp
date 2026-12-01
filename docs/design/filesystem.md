@@ -14,6 +14,14 @@ Paths follow the PATH home directory type of AWS Transfer Family.
 - Users are not confined to the home directory. What they can reach is decided by their S3 credentials.
 - Paths are cleaned before resolution, so `..` cannot produce anything outside this namespace.
 
+### A home directory that is not there
+
+A login does not depend on the home directory. A user whose home directory does not exist, is a file, or is out of reach of the user's credentials is logged in all the same, and then gets "no such file" for every relative path.
+
+To make that visible, the gateway checks the home directory after each login, in the background. When something is wrong with it, it logs a warning and emits a `home_unavailable` event with the path and the reason. A home directory of `/` is not checked: it is always there.
+
+The check costs one or two requests to S3 per login. `Server.DisableHomeDirectoryCheck` turns it off. See [ADR 0025](../ADR/0025-home-directory-check-warns.md).
+
 ### Path resolver
 
 Translating an SFTP path into a bucket and key is a separate layer between the SFTP handlers and the S3 calls. LOGICAL-style mappings (an entry path mapped to a target `/bucket/prefix`, used for chroot and virtual directories) will be added in this layer, driven by extra fields in `Session`. The handlers and the S3 backend do not need to change for that.

@@ -195,6 +195,27 @@ func (h *handler) stat(ctx context.Context, loc location) (*fileInfo, error) {
 	return dirInfo(name, time.Time{}), nil
 }
 
+// checkHome reports what is wrong with the home directory, or nil: it does
+// not exist, it is a file, or the user's credentials do not reach it. The
+// root is always there, even for a user who may not list buckets.
+func (h *handler) checkHome(ctx context.Context) error {
+	loc, err := h.resolver.Resolve(h.home)
+	if err != nil {
+		return err
+	}
+	if loc.isRoot() {
+		return nil
+	}
+	info, err := h.stat(ctx, loc)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return failure(loc.String() + " is not a directory")
+	}
+	return nil
+}
+
 // Fileread implements sftp.FileReader.
 func (h *handler) Fileread(req *sftp.Request) (io.ReaderAt, error) {
 	h.logRequest(req)

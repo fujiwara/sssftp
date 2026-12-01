@@ -68,6 +68,13 @@ type Server struct {
 	// user's.
 	ConfigureS3 func(*s3.Options)
 
+	// DisableHomeDirectoryCheck turns off the check of the home directory
+	// after each login. The check costs one request to S3 per login and
+	// only warns: when the home directory does not exist or cannot be
+	// reached, it logs a warning and emits an EventHomeUnavailable. It
+	// never refuses a login.
+	DisableHomeDirectoryCheck bool
+
 	// EventHook receives login and file operation events.
 	// If nil, events are written to Logger.
 	EventHook EventHook
@@ -113,6 +120,9 @@ type Server struct {
 	limits   connLimits
 	shutdown shutdownState
 }
+
+// homeCheckTimeout bounds the check of the home directory after a login.
+const homeCheckTimeout = 30 * time.Second
 
 // DefaultMaxSessions is the number of session channels one connection may
 // have open at once. It is what OpenSSH allows by default.
@@ -524,6 +534,20 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		conn:      state,
 		observer:  observer,
 		user:      user,
+	}
+	if !s.DisableHomeDirectoryCheck {
+		// In the background: the login is not held up, and not refused.
+		homeChecked := make(chan struct{})
+		defer func() { <-homeChecked }()
+		go func() {
+			defer close(homeChecked)
+			checkCtx, cancel := context.WithTimeout(ctx, homeCheckTimeout)
+			defer cancel()
+			if err := h.checkHome(checkCtx); err != nil && ctx.Err() == nil {
+				logger.WarnContext(ctx, "the home directory is not available", "user", user, "home", h.home, "error", err)
+				emit(&Event{Type: EventHomeUnavailable, Path: h.home, Err: err})
+			}
+		}()
 	}
 	if s.IdleTimeout > 0 {
 		h.act = newActivity()

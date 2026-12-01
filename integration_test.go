@@ -1800,6 +1800,131 @@ func TestRenameWhileWritingTwice(t *testing.T) {
 	}
 }
 
+// A login with a home directory that is not there succeeds, and is reported.
+func TestHomeDirectoryCheck(t *testing.T) {
+	endpoint, region := os.Getenv(envEndpoint), os.Getenv(envRegion)
+	// users makes a user for each home directory, with the key of alice
+	// and the credentials of the test.
+	users := func(t *testing.T, env *testEnv, homes map[string]string) sssftp.PublicKeyAuthenticator {
+		var list []sssftp.StaticUser
+		for name, home := range homes {
+			list = append(list, sssftp.StaticUser{
+				Name:           name,
+				AuthorizedKeys: []string{string(ssh.MarshalAuthorizedKey(env.userKey.PublicKey()))},
+				HomeDirectory:  home,
+				S3: sssftp.StaticS3{
+					Endpoint: endpoint, Region: region, UsePathStyle: true,
+					AccessKeyID: env.accessKey, SecretAccessKey: env.secretKey,
+				},
+			})
+		}
+		auth, err := sssftp.NewStaticAuthenticator(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return auth
+	}
+	// login logs in as user and returns the events about its home directory.
+	login := func(t *testing.T, env *testEnv, user, home string) []sssftp.Event {
+		conn, err := env.dialSSH(user, ssh.PublicKeys(env.userKey))
+		if err != nil {
+			t.Fatalf("login of %s: %v", user, err)
+		}
+		c, err := sftp.NewClient(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The session works whatever the home directory is.
+		if _, err := c.ReadDir("/" + env.bucket); err != nil {
+			t.Errorf("listing as %s: %v", user, err)
+		}
+		c.Close()
+		conn.Close()
+		// The check has ended when the connection has.
+		eventually(t, "logout of "+user, func() error {
+			env.events.mu.Lock()
+			defer env.events.mu.Unlock()
+			for _, ev := range env.events.events {
+				if ev.Type == sssftp.EventLogout && ev.User == user {
+					return nil
+				}
+			}
+			return errors.New("no logout event yet")
+		})
+		var found []sssftp.Event
+		for _, ev := range env.events.find(sssftp.EventHomeUnavailable, home) {
+			if ev.User == user {
+				found = append(found, ev)
+			}
+		}
+		return found
+	}
+
+	var env *testEnv
+	env = setup(t, func(srv *sssftp.Server) {
+		// env is set by the time a login asks for the users
+		srv.PublicKeyAuthenticator = lazyUsers(func() sssftp.PublicKeyAuthenticator {
+			return users(t, env, map[string]string{
+				"root":       "/",
+				"empty":      "",
+				"bucket":     "/" + env.bucket,
+				"dir":        "/" + env.bucket + "/home",
+				"nodir":      "/" + env.bucket + "/no-such-dir",
+				"nobucket":   "/sssftp-no-such-bucket",
+				"isfile":     "/" + env.bucket + "/home/file.txt",
+				"unchecked":  "/sssftp-no-such-bucket",
+				"notcleaned": "/" + env.bucket + "/home/../home/",
+			})
+		})
+	})
+	putFile(t, env.client(t), env.path("home/file.txt"), []byte("x"))
+
+	for _, tc := range []struct {
+		user, home string
+		wantEvent  bool
+	}{
+		{"root", "/", false},
+		{"empty", "/", false},
+		{"bucket", "/" + env.bucket, false},
+		{"dir", "/" + env.bucket + "/home", false},
+		{"notcleaned", "/" + env.bucket + "/home", false},
+		{"nodir", "/" + env.bucket + "/no-such-dir", true},
+		{"nobucket", "/sssftp-no-such-bucket", true},
+		{"isfile", "/" + env.bucket + "/home/file.txt", true},
+	} {
+		t.Run(tc.user, func(t *testing.T) {
+			events := login(t, env, tc.user, tc.home)
+			if tc.wantEvent {
+				if len(events) != 1 || events[0].Err == nil {
+					t.Errorf("events about the home directory: %+v, want one with an error", events)
+				}
+			} else if len(events) != 0 {
+				t.Errorf("events about a home directory that is there: %+v", events)
+			}
+		})
+	}
+
+	t.Run("disabled", func(t *testing.T) {
+		var env *testEnv
+		env = setup(t, func(srv *sssftp.Server) {
+			srv.DisableHomeDirectoryCheck = true
+			srv.PublicKeyAuthenticator = lazyUsers(func() sssftp.PublicKeyAuthenticator {
+				return users(t, env, map[string]string{"unchecked": "/sssftp-no-such-bucket"})
+			})
+		})
+		if events := login(t, env, "unchecked", "/sssftp-no-such-bucket"); len(events) != 0 {
+			t.Errorf("events about the home directory with the check disabled: %+v", events)
+		}
+	})
+}
+
+// lazyUsers is a PublicKeyAuthenticator made when it is first asked.
+type lazyUsers func() sssftp.PublicKeyAuthenticator
+
+func (l lazyUsers) LookupUser(ctx context.Context, req *sssftp.AuthRequest) (*sssftp.User, error) {
+	return l().LookupUser(ctx, req)
+}
+
 func TestStatWhileWriting(t *testing.T) {
 	env := setup(t)
 	c := env.client(t)
