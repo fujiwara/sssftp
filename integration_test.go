@@ -811,6 +811,12 @@ func TestObserverInterruptedDownload(t *testing.T) {
 	if op.Bytes != 1000 {
 		t.Errorf("the interrupted download read %d bytes, want 1000", op.Bytes)
 	}
+	// The event says the same: a download that was cut off must not read
+	// like one that was completed.
+	evs := env.events.find(sssftp.EventRead, path)
+	if len(evs) != 1 || !errors.Is(evs[0].Err, sftp.ErrSSHFxConnectionLost) || evs[0].Bytes != 1000 {
+		t.Errorf("read events of the interrupted download: %+v, want one of 1000 bytes with connection lost", evs)
+	}
 }
 
 func TestConnectionLimits(t *testing.T) {
