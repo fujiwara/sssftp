@@ -770,6 +770,48 @@ func TestObserver(t *testing.T) {
 	}
 }
 
+// A download whose connection ends before the file is closed is reported to
+// the observer as interrupted, not as a success.
+func TestObserverInterruptedDownload(t *testing.T) {
+	rec := &operationRecorder{}
+	env := setup(t, func(srv *sssftp.Server) { srv.Observer = rec })
+	path := env.path("interrupted-download.bin")
+	putFile(t, env.client(t), path, randomData(t, 100_000))
+
+	conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ReadAt(make([]byte, 1000), 0); err != nil {
+		t.Fatal(err)
+	}
+	// Drop the connection without closing the file.
+	conn.Close()
+
+	eventually(t, "end of the read operation", func() error {
+		if len(rec.ended(sssftp.OpRead, path)) == 0 {
+			return errors.New("the read has not ended")
+		}
+		return nil
+	})
+	op := rec.ended(sssftp.OpRead, path)[0]
+	if !errors.Is(op.Err, sftp.ErrSSHFxConnectionLost) {
+		t.Errorf("the interrupted download ended with %v, want connection lost", op.Err)
+	}
+	if op.Bytes != 1000 {
+		t.Errorf("the interrupted download read %d bytes, want 1000", op.Bytes)
+	}
+}
+
 func TestConnectionLimits(t *testing.T) {
 	t.Run("in total", func(t *testing.T) {
 		env := setup(t, func(srv *sssftp.Server) { srv.MaxConnections = 2 })

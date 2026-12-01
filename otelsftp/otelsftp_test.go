@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"slices"
@@ -127,6 +128,9 @@ func TestOutcome(t *testing.T) {
 		want string
 	}{
 		{nil, otelsftp.OutcomeOK},
+		{io.EOF, otelsftp.OutcomeOK},
+		{fmt.Errorf("%w: %w", sftp.ErrSSHFxFailure, io.EOF), otelsftp.OutcomeError},
+		{fmt.Errorf("%w: %w", sftp.ErrSSHFxFailure, io.ErrUnexpectedEOF), otelsftp.OutcomeError},
 		{sftp.ErrSSHFxNoSuchFile, otelsftp.OutcomeNotFound},
 		{fmt.Errorf("wrapped: %w", sftp.ErrSSHFxNoSuchFile), otelsftp.OutcomeNotFound},
 		{sftp.ErrSSHFxPermissionDenied, otelsftp.OutcomePermissionDenied},

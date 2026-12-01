@@ -456,7 +456,7 @@ func (h *handler) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
 	case "List":
 		// The operation lasts until the directory is closed.
 		ctx, end := h.observe(h.ctx, OpList, req.Filepath, "")
-		l, err := h.openList(ctx, req, func() { end(nil, 0) })
+		l, err := h.openList(ctx, req, func(err error) { end(err, 0) })
 		if err != nil {
 			end(err, 0)
 			return nil, err
@@ -484,8 +484,8 @@ func (h *handler) statLister(ctx context.Context, req *sftp.Request) (sftp.Liste
 }
 
 // openList opens a directory for listing. closed is called when the client
-// closes it.
-func (h *handler) openList(ctx context.Context, req *sftp.Request, closed func()) (sftp.ListerAt, error) {
+// closes it, with the first error the listing failed with.
+func (h *handler) openList(ctx context.Context, req *sftp.Request, closed func(error)) (sftp.ListerAt, error) {
 	loc, err := h.resolver.Resolve(req.Filepath)
 	if err != nil {
 		return nil, err
@@ -527,36 +527,57 @@ func (h *handler) listBuckets(ctx context.Context) (sftp.ListerAt, error) {
 }
 
 // openLister returns l as an open directory handle. onClose is called when
-// the client closes it.
-func (h *handler) openLister(l sftp.ListerAt, onClose func()) (sftp.ListerAt, error) {
+// the client closes it, with the first error the listing failed with.
+func (h *handler) openLister(l sftp.ListerAt, onClose func(error)) (sftp.ListerAt, error) {
 	closed, err := h.conn.fileOpened()
 	if err != nil {
 		return nil, err
 	}
-	return trackedLister{l, h.act, func() {
-		onClose()
+	return &trackedLister{ListerAt: l, act: h.act, closed: func(err error) {
+		onClose(err)
 		closed()
 	}}, nil
 }
 
-// trackedLister tells act when a page of a listing is being served, and
-// when the listing is closed.
+// trackedLister is an open directory handle. It tells act when a page of
+// the listing is being served, and closed when the client closes it.
 type trackedLister struct {
 	sftp.ListerAt
 	act *activity
-	// closed is called when the client closes the directory handle.
-	closed func()
+	// closed is called once with the first error of the listing.
+	closed func(error)
+
+	mu       sync.Mutex
+	firstErr error
 }
 
-func (l trackedLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
+func (l *trackedLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
 	defer l.act.begin()()
-	return l.ListerAt.ListAt(dst, offset)
+	n, err := l.ListerAt.ListAt(dst, offset)
+	if err != nil && err != io.EOF {
+		l.failed(err)
+	}
+	return n, err
 }
 
-// Close is called when the client closes the directory handle.
-func (l trackedLister) Close() error {
+func (l *trackedLister) failed(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.firstErr == nil {
+		l.firstErr = err
+	}
+}
+
+// Close is called when the client closes the directory handle, and when the
+// connection ends while it is open. The SFTP library does not tell the two
+// apart for a directory, so a listing that was cut off ends without an
+// error unless a page of it failed.
+func (l *trackedLister) Close() error {
 	l.act.begin()()
-	l.closed()
+	l.mu.Lock()
+	err := l.firstErr
+	l.mu.Unlock()
+	l.closed(err)
 	return nil
 }
 

@@ -2,11 +2,13 @@ package sssftp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/pkg/sftp"
 )
 
 const (
@@ -89,11 +91,20 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// failed remembers the first error of the transfer.
+// failed remembers the first error of the transfer. The caller holds r.mu.
 func (r *reader) failed(err error) {
 	if r.firstErr == nil {
 		r.firstErr = err
 	}
+}
+
+// TransferError implements sftp.TransferError. It is called before Close
+// when the connection ends while the file is still open: the download was
+// interrupted, however the reads so far went.
+func (r *reader) TransferError(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failed(fmt.Errorf("download interrupted: %w", errors.Join(sftp.ErrSSHFxConnectionLost, err)))
 }
 
 // restart opens a new stream at off and drops the buffer.

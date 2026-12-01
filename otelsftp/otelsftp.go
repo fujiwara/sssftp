@@ -210,7 +210,9 @@ const (
 // answered with.
 func Outcome(err error) string {
 	switch {
-	case err == nil, errors.Is(err, io.EOF):
+	// Only a bare EOF is the end of a file. Wrapped in a failure it is a
+	// transfer that ended early, such as a body cut short.
+	case err == nil, err == io.EOF:
 		return OutcomeOK
 	case errors.Is(err, sftp.ErrSSHFxNoSuchFile), errors.Is(err, os.ErrNotExist):
 		return OutcomeNotFound
