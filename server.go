@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +25,10 @@ import (
 type Server struct {
 	// HostKeys are the SSH host keys. Instances behind one load balancer
 	// must share them.
+	//
+	// An RSA key signs with SHA-2 only (rsa-sha2-256, rsa-sha2-512), not
+	// with the SHA-1 signature ssh-rsa, unless HostKeyAlgorithms says
+	// otherwise.
 	HostKeys []ssh.Signer
 
 	// PublicKeyAuthenticator enables public key authentication when set.
@@ -68,6 +74,34 @@ type Server struct {
 	// Logger is used for diagnostics. If nil, slog.Default() is used.
 	Logger *slog.Logger
 
+	// KeyExchanges, Ciphers, MACs, HostKeyAlgorithms and
+	// PublicKeyAuthAlgorithms are the algorithms offered to clients. Each
+	// defaults, when empty, to what the SSH library supports and does not
+	// list as insecure (ssh.SupportedAlgorithms). That leaves out a few
+	// SHA-1 algorithms the library would offer by default; a deployment
+	// with clients that need one can name it here (see
+	// ssh.InsecureAlgorithms). Serve fails on a name the library does not
+	// know.
+	//
+	// HostKeyAlgorithms is about the signatures of the server's host
+	// keys: each key in HostKeys signs with those of its algorithms that
+	// are in the list. PublicKeyAuthAlgorithms is about the signatures of
+	// users' keys.
+	KeyExchanges            []string
+	Ciphers                 []string
+	MACs                    []string
+	HostKeyAlgorithms       []string
+	PublicKeyAuthAlgorithms []string
+	// MaxAuthTries is the number of authentication attempts allowed on
+	// one connection. If zero, the default of the SSH library is used,
+	// which is 6, with a separate allowance for public keys that are
+	// offered and refused.
+	MaxAuthTries int
+	// MaxSessions is the number of session channels, and so of SFTP
+	// sessions, one connection may have open at once. If zero,
+	// DefaultMaxSessions is used.
+	MaxSessions int
+
 	// UploadConcurrency is the number of parts of one file uploaded in
 	// parallel. If zero, DefaultUploadConcurrency is used.
 	UploadConcurrency int
@@ -78,6 +112,107 @@ type Server struct {
 
 	limits   connLimits
 	shutdown shutdownState
+}
+
+// DefaultMaxSessions is the number of session channels one connection may
+// have open at once. It is what OpenSSH allows by default.
+const DefaultMaxSessions = 10
+
+// algorithms returns the SSH algorithms to offer: for each kind what the
+// Server names, or else what the SSH library supports and does not list as
+// insecure. It fails on a name the library does not know, which the
+// library itself would drop without a word.
+func (s *Server) algorithms() (ssh.Algorithms, error) {
+	secure, insecure := ssh.SupportedAlgorithms(), ssh.InsecureAlgorithms()
+	// An alias of curve25519-sha256 that the library knows and adds by
+	// itself, but lists nowhere.
+	secure.KeyExchanges = append(secure.KeyExchanges, "curve25519-sha256@libssh.org")
+	choose := func(kind string, chosen, secure, insecure []string) ([]string, error) {
+		if len(chosen) == 0 {
+			return secure, nil
+		}
+		for _, name := range chosen {
+			if !slices.Contains(secure, name) && !slices.Contains(insecure, name) {
+				return nil, fmt.Errorf("sssftp: unknown %s algorithm %q", kind, name)
+			}
+		}
+		return chosen, nil
+	}
+	var a ssh.Algorithms
+	var err error
+	if a.KeyExchanges, err = choose("key exchange", s.KeyExchanges, secure.KeyExchanges, insecure.KeyExchanges); err != nil {
+		return a, err
+	}
+	if a.Ciphers, err = choose("cipher", s.Ciphers, secure.Ciphers, insecure.Ciphers); err != nil {
+		return a, err
+	}
+	if a.MACs, err = choose("MAC", s.MACs, secure.MACs, insecure.MACs); err != nil {
+		return a, err
+	}
+	if a.HostKeys, err = choose("host key", s.HostKeyAlgorithms, secure.HostKeys, insecure.HostKeys); err != nil {
+		return a, err
+	}
+	if a.PublicKeyAuths, err = choose("public key authentication", s.PublicKeyAuthAlgorithms, secure.PublicKeyAuths, insecure.PublicKeyAuths); err != nil {
+		return a, err
+	}
+	return a, nil
+}
+
+// splitCertType splits the name of a key type into the format of the key
+// and, for a certificate, the suffix that its type and the host key
+// algorithms it is offered with end in: "-cert-v01@openssh.com" for most,
+// "-cert-v01@golang.org" for ML-DSA. The suffix is empty for a plain key.
+func splitCertType(keyType string) (format, suffix string) {
+	if i := strings.Index(keyType, "-cert-v01@"); i >= 0 {
+		return keyType[:i], keyType[i:]
+	}
+	return keyType, ""
+}
+
+// restrictHostKey returns key limited to the host key algorithms in
+// allowed. The library would offer every algorithm a key can sign with,
+// which for an RSA key includes ssh-rsa, a SHA-1 signature.
+//
+// A host key algorithm names a signature and whether the key is presented
+// as a certificate: a certificate that signs with ssh-ed25519 is offered as
+// ssh-ed25519-cert-v01@openssh.com. The signer is restricted by signature,
+// and allowed is matched by what the signature is offered as.
+func restrictHostKey(key ssh.Signer, allowed []string) (ssh.Signer, error) {
+	keyType := key.PublicKey().Type()
+	format, certSuffix := splitCertType(keyType)
+	offeredAs := func(signature string) string { return signature + certSuffix }
+	noneAllowed := fmt.Errorf("sssftp: the host key of type %s has no allowed signature algorithm", keyType)
+
+	signer, ok := key.(ssh.AlgorithmSigner)
+	if !ok {
+		// A signer that cannot choose signs with the one algorithm of its
+		// key type.
+		if !slices.Contains(allowed, keyType) {
+			return nil, noneAllowed
+		}
+		return key, nil
+	}
+	// The signatures the key can make: what it says, or else what its
+	// format allows.
+	var signatures []string
+	if multi, ok := key.(ssh.MultiAlgorithmSigner); ok {
+		signatures = multi.Algorithms()
+	} else {
+		signatures = []string{format}
+		if format == ssh.KeyAlgoRSA {
+			signatures = []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSA}
+		}
+	}
+	chosen := slices.DeleteFunc(slices.Clone(signatures), func(signature string) bool {
+		return !slices.Contains(allowed, offeredAs(signature))
+	})
+	if len(chosen) == 0 {
+		return nil, noneAllowed
+	}
+	if _, isMulti := key.(ssh.MultiAlgorithmSigner); isMulti && len(chosen) == len(signatures) {
+		return key, nil
+	}
+	return ssh.NewSignerWithAlgorithms(signer, chosen)
 }
 
 // errAuthLimited refuses an authentication attempt because of the
@@ -130,10 +265,26 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 	if s.PublicKeyAuthenticator == nil && s.PasswordAuthenticator == nil {
 		return nil, errors.New("sssftp: no authenticator")
 	}
+	algorithms, err := s.algorithms()
+	if err != nil {
+		return nil, err
+	}
 	cfg := &ssh.ServerConfig{
+		Config: ssh.Config{
+			KeyExchanges: algorithms.KeyExchanges,
+			Ciphers:      algorithms.Ciphers,
+			MACs:         algorithms.MACs,
+		},
+		PublicKeyAuthAlgorithms: algorithms.PublicKeyAuths,
+		MaxAuthTries:            s.MaxAuthTries,
+		// No software version: it would tell an attacker what to look up.
 		ServerVersion: "SSH-2.0-sssftp",
 	}
 	for _, key := range s.HostKeys {
+		key, err := restrictHostKey(key, algorithms.HostKeys)
+		if err != nil {
+			return nil, err
+		}
 		cfg.AddHostKey(key)
 	}
 	if auth := s.PublicKeyAuthenticator; auth != nil {
@@ -380,6 +531,13 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	}
 
 	go ssh.DiscardRequests(reqs)
+	maxSessions := s.MaxSessions
+	if maxSessions <= 0 {
+		maxSessions = DefaultMaxSessions
+	}
+	// A slot per session channel that is open: each can hold open files,
+	// and with them memory.
+	sessions := make(chan struct{}, maxSessions)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for newChan := range chans {
@@ -387,12 +545,22 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 			newChan.Reject(ssh.UnknownChannelType, "only session channels are supported")
 			continue
 		}
+		select {
+		case sessions <- struct{}{}:
+		default:
+			newChan.Reject(ssh.ResourceShortage, "too many sessions on this connection")
+			continue
+		}
 		ch, chReqs, err := newChan.Accept()
 		if err != nil {
+			<-sessions
 			logger.DebugContext(ctx, "failed to accept channel", "error", err)
 			continue
 		}
-		wg.Go(func() { s.serveSession(ctx, logger, ch, chReqs, h) })
+		wg.Go(func() {
+			defer func() { <-sessions }()
+			s.serveSession(ctx, logger, ch, chReqs, h)
+		})
 	}
 }
 

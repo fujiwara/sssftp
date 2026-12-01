@@ -1,0 +1,79 @@
+# Security
+
+What the gateway exposes, what protects it, and what is left to the deployment. It records the review of the SSH server configuration ([ADR 0023](../ADR/0023-ssh-server-configuration.md)).
+
+## What is exposed
+
+One TCP port that speaks SSH. After authentication, only session channels are accepted and only the `sftp` subsystem is served on them.
+
+| Request | Answer |
+|---|---|
+| Channel types other than `session` (port forwarding, X11, agent) | Rejected |
+| `shell`, `exec`, `pty-req`, `env`, any subsystem but `sftp` | Refused |
+| Global requests (`tcpip-forward`, keepalives) | Refused, which is a valid answer to a keepalive |
+| Authentication method `none`, keyboard-interactive, host-based | Not offered |
+
+The server identifies itself as `SSH-2.0-sssftp`, without a version, and sends no banner.
+
+## Algorithms
+
+The gateway offers what `golang.org/x/crypto/ssh` supports and does not list as insecure (`ssh.SupportedAlgorithms`). That is narrower than the library's own default, which still offers a few SHA-1 algorithms:
+
+| Kind | Not offered by the gateway | Library default |
+|---|---|---|
+| Key exchange | `diffie-hellman-group14-sha1` | offered |
+| MAC | `hmac-sha1-96` | offered |
+| Public key signature | `ssh-rsa` (RSA with SHA-1) | accepted |
+| Host key signature | `ssh-rsa`, for an RSA host key | offered |
+
+RSA keys keep working, with the SHA-2 signatures (`rsa-sha2-256`, `rsa-sha2-512`) that clients have used for years. Every client of the [compatibility run](../clients.md) connects with the defaults.
+
+`Server.KeyExchanges`, `Ciphers`, `MACs`, `HostKeyAlgorithms` and `PublicKeyAuthAlgorithms` replace a list for a deployment that must serve an old client. A name the library does not know is an error at start, since the library would drop it silently. The reference server has `-legacy-algorithms`, which adds the algorithms above.
+
+Host keys are the embedding program's, and each signs with those of its algorithms that are in `HostKeyAlgorithms`. That list is separate from `PublicKeyAuthAlgorithms`, which is about the keys of users only. The library would sign with `ssh-rsa` as well for an RSA host key, so by default an RSA host key signs with SHA-2 only. A host key left without any allowed algorithm is an error at start. The reference server generates an Ed25519 key, and with an RSA key given to it signs with SHA-2 only unless `-legacy-algorithms` is set.
+
+The library implements the strict key exchange extension against the Terrapin attack and uses it with clients that support it.
+
+## Limits
+
+| Limit | Setting | Default in the library | In the reference server |
+|---|---|---|---|
+| Authentication attempts per connection | `MaxAuthTries` | 6 | 6 |
+| Failed authentications per address | `AuthLimiter` | none | 10 per minute |
+| Time to complete the handshake | `HandshakeTimeout` | 2 minutes | 2 minutes |
+| Connections | `MaxConnections` | unlimited | unlimited |
+| Connections per user | `MaxConnectionsPerUser` | unlimited | unlimited |
+| Sessions per connection | `MaxSessions` | 10 | 10 |
+| Idle time | `IdleTimeout` | none | 10 minutes |
+
+Sessions are limited because each can hold files open, and with them memory.
+
+There is no limit on the files one session has open. The SFTP library allows any number, and each upload can hold about 40 MiB. One connection can therefore use sessions × open uploads × 40 MiB. A deployment exposed to users it does not trust needs `MaxConnections` and a memory limit on the process.
+
+## Isolation between users
+
+The gateway holds no storage credentials. After a login it acts on S3 only with the credentials the authenticator returned for that user, so what a user can reach is decided by the storage service. A mistake in the gateway's path handling cannot reach another tenant's bucket. `TestTenantIsolation` checks this against s3rp.
+
+SFTP paths are cleaned before they are resolved to a bucket and key, so `..` cannot leave the namespace.
+
+## What is logged
+
+- A failed authentication attempt is logged with the user name, the method and the remote address. Never with the password or the offered key.
+- With S3 access key login the user name is the access key ID. It is an identifier, not a secret, and it is what an audit needs.
+- The secret access key reaches the gateway in plain text inside the SSH channel and is kept in memory for the life of the connection. It is not logged, not put in events, and not given to the observer.
+- At debug level, every SFTP request is logged with its path.
+- Traces carry the user name and the path of each operation.
+- Errors of the storage service are logged at debug level when a handshake fails. They can name the access key ID and the endpoint.
+
+## What the deployment must do
+
+- Keep the host key secret and the same on every instance, and publish its fingerprint. With password login, a user who accepts an unknown host key gives a man in the middle a reusable secret.
+- Set `MaxConnections`, and a memory limit on the process.
+- Behind a load balancer, pass the client address with the PROXY protocol, and trust it from the balancers only ([architecture.md](architecture.md#behind-a-load-balancer)). Otherwise the authentication limit counts the balancer.
+- Use an `AuthLimiter` on a shared store if a per-instance limit is not enough.
+- Expire incomplete multipart uploads on the storage service ([upload.md](upload.md)).
+
+## Not reviewed
+
+- The SSH and SFTP libraries themselves.
+- Resistance to resource exhaustion by many addresses at once.

@@ -47,6 +47,17 @@ This is how sshfs works with any server. It matters more here because
 the object does not exist at all until the close. The compatibility run
 waits for the object after each write through sshfs.
 
+## Old clients
+
+The gateway does not offer the SHA-1 algorithms `diffie-hellman-group14-sha1`
+(key exchange), `hmac-sha1-96` (MAC) and `ssh-rsa` (signature, of a user's
+key or of an RSA host key).
+Every client above connects without them. A client that has nothing newer,
+which means a very old one, fails to connect, usually with a message that
+no matching algorithm was found. A
+deployment can offer them again (`-legacy-algorithms` in the reference
+server). RSA keys themselves are not affected: they sign with SHA-2.
+
 ## Idle connections
 
 A deployment can close a connection on which no SFTP request has been

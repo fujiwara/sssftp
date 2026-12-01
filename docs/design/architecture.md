@@ -124,6 +124,8 @@ The reference server calls `Shutdown` on SIGTERM and SIGINT and waits up to `-sh
 
 Only the `sftp` subsystem is served. Shell, exec, port forwarding, and agent forwarding requests are rejected. The legacy SCP protocol (which needs exec) is therefore not available; SCP clients that use the SFTP protocol work.
 
+One connection may have ten sessions open at once (`MaxSessions`). The algorithms offered and the other limits are in [security.md](security.md).
+
 ## Per-connection lifecycle
 
 1. Accept a TCP connection.

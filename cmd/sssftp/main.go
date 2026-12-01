@@ -45,6 +45,7 @@ type options struct {
 	idleTimeout    time.Duration
 	shutdownWait   time.Duration
 	otel           bool
+	legacyAlgos    bool
 	proxyProtocol  bool
 	proxyTrusted   []string
 	authFailures   int
@@ -67,6 +68,7 @@ func parseOptions(args []string) (*options, error) {
 	fl.IntVar(&o.maxConns, "max-connections", 0, "connections served at once; 0 means no limit")
 	fl.IntVar(&o.maxUserConns, "max-connections-per-user", 0, "connections one user may have at once; 0 means no limit")
 	fl.DurationVar(&o.idleTimeout, "idle-timeout", 10*time.Minute, "close a connection with no SFTP request for this long; 0 disables")
+	fl.BoolVar(&o.legacyAlgos, "legacy-algorithms", false, "also offer SHA-1 algorithms for old clients: diffie-hellman-group14-sha1, hmac-sha1-96, and ssh-rsa signatures of public keys and of an RSA host key")
 	fl.BoolVar(&o.otel, "otel", false, "report metrics and traces with OpenTelemetry over OTLP/HTTP, configured by the OTEL_* environment variables")
 	var proxyTrusted string
 	fl.BoolVar(&o.proxyProtocol, "proxy-protocol", false, "read the client address from a PROXY protocol header, for use behind a load balancer; needs -proxy-protocol-trusted")
@@ -147,6 +149,14 @@ func run(ctx context.Context, args []string) error {
 		MaxConnections:        o.maxConns,
 		MaxConnectionsPerUser: o.maxUserConns,
 		IdleTimeout:           o.idleTimeout,
+	}
+	if o.legacyAlgos {
+		logger.Warn("offering SHA-1 algorithms for old clients")
+		secure := ssh.SupportedAlgorithms()
+		srv.KeyExchanges = append(secure.KeyExchanges, ssh.InsecureKeyExchangeDH14SHA1)
+		srv.MACs = append(secure.MACs, ssh.InsecureHMACSHA196)
+		srv.PublicKeyAuthAlgorithms = append(secure.PublicKeyAuths, ssh.KeyAlgoRSA)
+		srv.HostKeyAlgorithms = append(secure.HostKeys, ssh.KeyAlgoRSA)
 	}
 	if o.authFailures > 0 {
 		srv.AuthLimiter = sssftp.NewMemoryAuthLimiter(o.authFailures, o.authWindow)
