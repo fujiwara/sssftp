@@ -42,6 +42,7 @@ The library implements the strict key exchange extension against the Terrapin at
 | Failed authentications per address | `AuthLimiter` | none | 10 per minute |
 | Time to complete the handshake | `HandshakeTimeout` | 2 minutes | 2 minutes |
 | Connections | `MaxConnections` | unlimited | unlimited |
+| Connections per client address | `MaxConnectionsPerAddress` | unlimited | unlimited |
 | Connections per user | `MaxConnectionsPerUser` | unlimited | unlimited |
 | Sessions per connection | `MaxSessions` | 10 | 10 |
 | Open files and directories per connection | `MaxOpenFiles` | 32 | 32 |
@@ -64,6 +65,14 @@ Sessions are limited for the same reason, and because each has workers of its ow
 `MaxOpenFiles` bounds a connection, and `MaxConnections` the number of connections. Their product is far more than an instance has. What an operator can plan with is `MaxUploads`, the uploads in progress at once on the whole server: memory is then about that many times 65 MiB, plus up to about 10 MiB for each download (about 6 MiB with the usual clients, but a client decides whether its downloads take the larger window, so a limit is planned with 10) and 0.2 MiB for each connection ([load-test.md](../load-test.md)). An upload past the limit is refused when its file is opened, and the client can try again.
 
 A deployment exposed to users it does not trust needs `MaxConnections`, `MaxUploads`, and a memory limit on the process, with `GOMEMLIMIT` set somewhat below that limit so that the Go runtime collects before the process is killed ([load-test.md](../load-test.md#what-it-shows)).
+
+### What one address can take
+
+`MaxConnections` counts connections that have not logged in, and such a connection keeps its place until the handshake timeout. Without another limit, one client can open all of them and keep everybody else out for as long as it goes on. The limits per user and per tenant come after a login, and the limit on failed logins does not see a connection that never tries.
+
+`MaxConnectionsPerAddress` is the limit before a login: the connections one client address may have at once. An IPv6 client is counted by its /64, since it has that many addresses to choose from. It is off by default, because users behind a NAT or a proxy share an address, and how many of them there are is known to the operator only. Behind a load balancer it needs the PROXY protocol, without which every connection comes from the balancer. See [ADR 0038](../ADR/0038-connections-per-address.md).
+
+It does not help against many addresses. That is for a firewall or the provider's protection.
 
 ### What one tenant can take
 

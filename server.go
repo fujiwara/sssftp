@@ -48,6 +48,18 @@ type Server struct {
 	// (Session.User) may have at once. A further login is closed right
 	// after it authenticates. Zero means no limit.
 	MaxConnectionsPerUser int
+
+	// MaxConnectionsPerAddress is the number of connections one client
+	// address may have at once, connections that have not logged in yet
+	// included. Further connections are closed as they arrive. Zero
+	// means no limit.
+	//
+	// An IPv6 client is counted by its /64, not by its address. The
+	// address is the one the connection reports: behind a load balancer
+	// that is the balancer's, unless the listener takes the client's
+	// from the PROXY protocol. Clients that share an address, behind a
+	// NAT or a proxy, share the limit.
+	MaxConnectionsPerAddress int
 	// MaxOpenFiles is the number of files and directories one connection
 	// may have open at once, over all its sessions. An open past it is
 	// refused. Each file open for writing can hold buffers of tens of
@@ -487,6 +499,18 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	defer stopHandshakeTimeout()
 
 	logger := s.logger().With("remote_addr", nc.RemoteAddr().String())
+	// The address is asked for here and not where the connection was
+	// counted, for the reason given there. Until it is known, a
+	// connection holds a slot of MaxConnections only.
+	if counted, ok := addrCounted(nc.RemoteAddr()); ok && s.MaxConnectionsPerAddress > 0 {
+		if !s.limits.acquireAddr(counted, s.MaxConnectionsPerAddress) {
+			logger.WarnContext(ctx, "connection refused: too many connections from the address",
+				"counted_as", counted.String(), "max_connections_per_address", s.MaxConnectionsPerAddress)
+			nc.Close()
+			return
+		}
+		defer s.limits.releaseAddr(counted)
+	}
 	limiter := s.AuthLimiter
 	if limiter != nil && !limiter.Allow(handshakeCtx, &AuthRequest{RemoteAddr: nc.RemoteAddr()}) {
 		logger.InfoContext(ctx, "connection refused by the authentication limit")

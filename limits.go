@@ -1,6 +1,8 @@
 package sssftp
 
 import (
+	"net"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -23,6 +25,7 @@ type connLimits struct {
 	mu      sync.Mutex
 	total   int
 	byUser  map[string]int
+	byAddr  map[netip.Prefix]int
 	uploads int
 	// tenants counts what each tenant has in use.
 	tenants tenantCounts
@@ -86,6 +89,62 @@ func (l *connLimits) releaseUser(user string) {
 	if l.byUser[user] <= 0 {
 		delete(l.byUser, user)
 	}
+}
+
+// acquireAddr takes a slot for a connection from the network that addr is
+// counted as. It reports false when that network has max connections
+// already. A max of zero means no limit.
+func (l *connLimits) acquireAddr(addr netip.Prefix, max int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if max > 0 && l.byAddr[addr] >= max {
+		return false
+	}
+	if l.byAddr == nil {
+		l.byAddr = make(map[netip.Prefix]int)
+	}
+	l.byAddr[addr]++
+	return true
+}
+
+func (l *connLimits) releaseAddr(addr netip.Prefix) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.byAddr[addr]--
+	if l.byAddr[addr] <= 0 {
+		delete(l.byAddr, addr)
+	}
+}
+
+// addrCounted returns what the connections from addr are counted
+// together as for MaxConnectionsPerAddress: the address itself for IPv4,
+// and its /64 for IPv6, since a client there has a network of that size
+// to take addresses from. It reports false for an address that is not an
+// IP address, which is not limited.
+func addrCounted(addr net.Addr) (netip.Prefix, bool) {
+	var ip netip.Addr
+	switch a := addr.(type) {
+	case *net.TCPAddr:
+		ip = a.AddrPort().Addr()
+	case nil:
+		return netip.Prefix{}, false
+	default:
+		ap, err := netip.ParseAddrPort(addr.String())
+		if err != nil {
+			return netip.Prefix{}, false
+		}
+		ip = ap.Addr()
+	}
+	if !ip.IsValid() {
+		return netip.Prefix{}, false
+	}
+	// an IPv4 address written as IPv6 is the IPv4 address
+	ip = ip.Unmap().WithZone("")
+	bits := 64
+	if ip.Is4() {
+		bits = 32
+	}
+	return netip.PrefixFrom(ip, bits).Masked(), true
 }
 
 // activity tells whether a connection is idle: nothing is being served,

@@ -13,7 +13,7 @@ It is a Go library for building an SFTP server whose files are objects in S3 buc
 - Authentication is an interface. Your implementation decides who may log in and which S3 credentials they get
 - Uploads are streamed to S3 as multipart uploads through a bounded amount of memory
 - List, stat, read, write, remove, mkdir, rmdir, and rename of files
-- Limits for a multi-tenant service: connections in total and per user, open files per connection, uploads on the server, and connections, uploads and open files per tenant
+- Limits for a multi-tenant service: connections in total, per client address and per user, open files per connection, uploads on the server, and connections, uploads and open files per tenant
 - A limit on failed logins, an idle timeout, timeouts for calls to S3, and a shutdown that lets transfers finish
 - Audit events, and metrics and traces with OpenTelemetry
 - SSH algorithms without SHA-1 by default
@@ -61,6 +61,7 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | `-users` | | Path to a JSON file of users for public key authentication |
 | `-max-connections` | `0` | Connections served at once. `0` means no limit |
 | `-max-connections-per-user` | `0` | Connections one user may have at once. `0` means no limit |
+| `-max-connections-per-address` | `0` | Connections one client address may have at once, those that have not logged in included. An IPv6 /64 counts as one address. `0` means no limit |
 | `-max-open-files` | `32` | Files and directories one connection may have open at once. `0` means no limit |
 | `-max-uploads` | `0` | Uploads in progress at once on the whole server. `0` means no limit |
 | `-idle-timeout` | `10m` | Close a connection with no SFTP request for this long. `0` disables |
