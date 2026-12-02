@@ -864,15 +864,17 @@ func TestConnectionLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer silent.Close()
-		// The server counts the silent one when it has accepted it.
-		eventually(t, "refusal of a third connection", func() error {
-			conn, err := env.dialSSH("alice", ssh.PublicKeys(env.userKey))
-			if err == nil {
-				conn.Close()
-				return errors.New("a connection past the limit was served")
-			}
-			return nil
-		})
+		// The server sends its SSH version once it has counted the
+		// connection, so the first byte of that says the silent one
+		// has its place.
+		silent.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := silent.Read(make([]byte, 1)); err != nil {
+			t.Fatalf("the server's version on a connection within the limit: %v", err)
+		}
+		if conn, err := env.dialSSH("alice", ssh.PublicKeys(env.userKey)); err == nil {
+			conn.Close()
+			t.Error("a connection past the limit was served")
+		}
 		// A slot is free again once a connection has ended.
 		silent.Close()
 		eventually(t, "connection after one was closed", func() error {
