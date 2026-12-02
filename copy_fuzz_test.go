@@ -101,9 +101,12 @@ func (a *strictCopyAPI) HeadObject(ctx context.Context, _ *s3.HeadObjectInput, _
 		a.injected = true
 		return nil, errors.New("injected failure of HeadObject")
 	}
+	// a copy of the ETag: the caller keeps it, and the object can become
+	// another one
+	etag := a.etag
 	return &s3.HeadObjectOutput{
 		ContentLength: &a.size,
-		ETag:          &a.etag,
+		ETag:          &etag,
 		ContentType:   new("application/x-test"),
 		Metadata:      map[string]string{"origin": "test"},
 	}, nil
@@ -385,6 +388,11 @@ func (s *copyScenario) run(t *testing.T) {
 		case !a.aborted && !a.failAbort:
 			t.Error("the upload was neither completed nor aborted")
 		}
+	}
+	// An object that was replaced before all its parts were copied is
+	// not copied: the result would be parts of two objects.
+	if a.completed && a.etag == `"replaced"` && a.replaceAfter < len(a.completedBy) {
+		t.Errorf("the object was replaced after %d of %d parts, and the copy was completed", a.replaceAfter, len(a.completedBy))
 	}
 	if a.completed && a.abortTried > 0 {
 		t.Error("the upload was completed and an abort was tried")
