@@ -165,6 +165,33 @@ gain at all with many at once. See
 The same idea was tried for uploads, keeping the buffers of uploaded parts
 for the parts to come. It made no measurable difference and was not kept.
 
+## Logins against a storage service with TLS
+
+Everything above is against versitygw without TLS on the same machine,
+where a connection to the storage service costs next to nothing. With TLS
+it costs a handshake, and the gateway made two for every login: one to
+verify the access key, one for the first request. A run on 2026-12-02
+against s3rp behind a TLS proxy, with workers that log in, upload one file
+of 64 KiB and leave:
+
+| Workers | Logins | | Files per second | Processor time of the gateway | Connections made to the storage service |
+|---|---|---|---|---|---|
+| 50 | 5,000 | a client per SFTP connection | 808 | 35.2 s | 10,000 |
+| | | one HTTP client for all | 1,276 | 21.4 s | 109 |
+| 200 | 5,000 | a client per SFTP connection | 1,125 | 29.1 s | 10,000 |
+| | | one HTTP client for all | 1,699 | 17.7 s | 107 |
+
+The S3 clients of all SFTP connections now use one HTTP client, and with
+it each other's connections to the storage service
+([ADR 0042](ADR/0042-one-http-client-for-all-connections.md)). Connections
+that stay, 50 or 500 of them moving small files, were as fast as before.
+
+What that depends on is how many idle connections are kept. With 500 SFTP
+connections and a limit of 100, connections were closed and made again
+without end, and the gateway was a fifth slower than with a client per
+connection. So there is no limit unless a deployment sets one
+(`S3MaxIdleConns`).
+
 ## What it does not show
 
 - A connection with several files open at once.

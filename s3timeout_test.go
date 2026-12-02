@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -26,13 +27,13 @@ func newTestS3(t *testing.T, st s3Settings, handler http.HandlerFunc) *s3.Client
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	client, closeConns := newS3Client(&Session{
+	// the HTTP client a Server with these settings would give its clients
+	st.httpClient = newSharedHTTPClient(st.stallTimeout, 0)
+	return newS3Client(&Session{
 		Endpoint:     srv.URL,
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
 	}, st)
-	t.Cleanup(closeConns)
-	return client
 }
 
 // A quick call to an S3 that does not answer ends at the timeout.
@@ -207,17 +208,16 @@ func TestStallTimeoutWithConcurrentRequestsOverTLS(t *testing.T) {
 	})
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
-	client, closeConns := newS3Client(&Session{
+	client := newS3Client(&Session{
 		Endpoint:     srv.URL,
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
-	}, s3Settings{stallTimeout: 400 * time.Millisecond, maxAttempts: 1, configure: func(o *s3.Options) {
+	}, s3Settings{httpClient: newSharedHTTPClient(400*time.Millisecond, 0), maxAttempts: 1, configure: func(o *s3.Options) {
 		// trust the test server, keeping the transport the settings made
 		o.HTTPClient = o.HTTPClient.(*awshttp.BuildableClient).WithTransportOptions(func(tr *http.Transport) {
 			tr.TLSClientConfig = &tls.Config{RootCAs: roots}
 		})
 	}})
-	t.Cleanup(closeConns)
 	get := func(key string) (int, error) {
 		out, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: new("bucket"), Key: &key})
 		if err != nil {
@@ -297,7 +297,7 @@ func TestS3MaxAttempts(t *testing.T) {
 func TestS3SettingsConfigureComesLast(t *testing.T) {
 	var opts s3.Options
 	own := &http.Client{}
-	s3Settings{stallTimeout: time.Minute, maxAttempts: 2, configure: func(o *s3.Options) {
+	s3Settings{httpClient: newSharedHTTPClient(time.Minute, 0), maxAttempts: 2, configure: func(o *s3.Options) {
 		if o.HTTPClient == nil || o.RetryMaxAttempts != 2 {
 			t.Errorf("the settings were not applied before the function: client=%v attempts=%d", o.HTTPClient, o.RetryMaxAttempts)
 		}
@@ -308,77 +308,158 @@ func TestS3SettingsConfigureComesLast(t *testing.T) {
 	}
 }
 
-// The connections a client has to the storage service are closed when the
-// client is done with, and not left to the idle timeout of its transport.
-func TestS3ClientClosesItsConnections(t *testing.T) {
-	var open, accepted atomic.Int32
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// countingS3 is a storage server that answers ListBuckets and counts its
+// connections: those it has accepted, and those that are open.
+type countingS3 struct {
+	*httptest.Server
+	accepted, open atomic.Int32
+	protoMajor     atomic.Int32
+}
+
+func newCountingS3(t *testing.T, tlsWithHTTP2 bool) *countingS3 {
+	t.Helper()
+	c := &countingS3{}
+	c.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.protoMajor.Store(int32(r.ProtoMajor))
+		// long enough for calls made at once to need a connection each
+		time.Sleep(20 * time.Millisecond)
 		w.Header().Set("Content-Type", "application/xml")
 		io.WriteString(w, `<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>`)
 	}))
-	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+	c.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 		switch state {
 		case http.StateNew:
-			open.Add(1)
-			accepted.Add(1)
+			c.open.Add(1)
+			c.accepted.Add(1)
 		case http.StateClosed, http.StateHijacked:
-			open.Add(-1)
+			c.open.Add(-1)
 		}
 	}
-	srv.Start()
-	t.Cleanup(srv.Close)
-	sess := &Session{
-		Endpoint:     srv.URL,
-		UsePathStyle: true,
-		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
+	if tlsWithHTTP2 {
+		c.EnableHTTP2 = true
+		c.StartTLS()
+	} else {
+		c.Start()
 	}
-	settled := func(want int32) bool {
-		for range 200 {
-			if open.Load() == want {
-				return true
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		return false
-	}
+	t.Cleanup(c.Close)
+	return c
+}
 
-	for _, st := range []s3Settings{{}, {stallTimeout: time.Minute}} {
-		client, closeConns := newS3Client(sess, st)
-		// Several calls at once, so that the client has several
-		// connections, and keeps them for the next call.
+func (c *countingS3) session(key string) *Session {
+	return &Session{
+		Endpoint:     c.URL,
+		UsePathStyle: true,
+		Credentials:  credentials.NewStaticCredentialsProvider(key, "secret", ""),
+	}
+}
+
+// settles reports whether the open connections become want.
+func (c *countingS3) settles(want int32) bool {
+	for range 200 {
+		if c.open.Load() == want {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+func listBuckets(t *testing.T, client *s3.Client) {
+	t.Helper()
+	if _, err := client.ListBuckets(t.Context(), &s3.ListBucketsInput{}); err != nil {
+		t.Error(err)
+	}
+}
+
+// The S3 clients of a Server use connections to the storage service
+// together: the client of one SFTP connection uses the one that the client
+// of another has left.
+func TestS3ClientsShareConnections(t *testing.T) {
+	storage := newCountingS3(t, false)
+	srv := &Server{}
+	for i := range 20 {
+		// a client per SFTP connection, each of another user
+		client := newS3Client(storage.session(fmt.Sprintf("key-%d", i)), srv.s3Settings())
+		listBuckets(t, client)
+	}
+	if n := storage.accepted.Load(); n != 1 {
+		t.Errorf("20 clients, one after the other, made %d connections, want 1", n)
+	}
+	// The check of an access key at a login shares connections too, among
+	// such checks.
+	before := storage.accepted.Load()
+	for i := range 20 {
+		if err := VerifyByListBuckets(t.Context(), storage.session(fmt.Sprintf("login-%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := storage.accepted.Load() - before; n != 1 {
+		t.Errorf("20 checks of access keys made %d connections, want 1", n)
+	}
+	// Another Server has connections of its own.
+	before = storage.accepted.Load()
+	listBuckets(t, newS3Client(storage.session("other"), (&Server{}).s3Settings()))
+	if n := storage.accepted.Load() - before; n != 1 {
+		t.Errorf("a client of another Server made %d connections, want 1 of its own", n)
+	}
+}
+
+// Idle connections are all kept by default, and as many as the Server says
+// if it sets a limit.
+func TestS3MaxIdleConns(t *testing.T) {
+	for _, tc := range []struct {
+		limit int
+		want  int32
+	}{{0, 8}, {3, 3}} {
+		storage := newCountingS3(t, false)
+		srv := &Server{S3MaxIdleConns: tc.limit}
 		var wg sync.WaitGroup
-		for range 4 {
+		for i := range 8 {
 			wg.Go(func() {
-				if _, err := client.ListBuckets(t.Context(), &s3.ListBucketsInput{}); err != nil {
-					t.Error(err)
-				}
+				listBuckets(t, newS3Client(storage.session(fmt.Sprintf("key-%d", i)), srv.s3Settings()))
 			})
 		}
 		wg.Wait()
-		if !settled(open.Load()) || open.Load() == 0 {
-			t.Fatalf("stall timeout %v: the client keeps %d connections after its calls, want some", st.stallTimeout, open.Load())
+		if n := storage.accepted.Load(); n != 8 {
+			t.Fatalf("limit %d: 8 calls at once made %d connections, want 8", tc.limit, n)
 		}
-		closeConns()
-		if !settled(0) {
-			t.Errorf("stall timeout %v: %d connections are open after the client was done with", st.stallTimeout, open.Load())
+		if !storage.settles(tc.want) {
+			t.Errorf("limit %d: %d connections are kept after 8 calls at once, want %d", tc.limit, storage.open.Load(), tc.want)
 		}
-		// A client that is done with opens no more, not even one that
-		// is closed at once.
-		before := accepted.Load()
-		if _, err := client.ListBuckets(t.Context(), &s3.ListBucketsInput{}); err == nil {
-			t.Errorf("stall timeout %v: a call was made on a client that was done with", st.stallTimeout)
-		}
-		time.Sleep(50 * time.Millisecond)
-		if n := accepted.Load() - before; n != 0 || open.Load() != 0 {
-			t.Errorf("stall timeout %v: a call on a client that was done with opened %d connections, of which %d are open", st.stallTimeout, n, open.Load())
+		// and they are used again
+		before := storage.accepted.Load()
+		listBuckets(t, newS3Client(storage.session("again"), srv.s3Settings()))
+		if n := storage.accepted.Load() - before; n != 0 {
+			t.Errorf("limit %d: a call with idle connections at hand made %d new ones", tc.limit, n)
 		}
 	}
+}
 
-	// A check of credentials leaves none either.
-	if err := VerifyByListBuckets(t.Context(), sess); err != nil {
-		t.Fatal(err)
-	}
-	if !settled(0) {
-		t.Errorf("%d connections are open after the credentials were verified", open.Load())
+// The shared client speaks HTTP/1.1 with a server that offers HTTP/2,
+// also when there is no stall timeout to need it: with HTTP/2 all users
+// would share one connection.
+func TestSharedHTTPClientSpeaksHTTP1(t *testing.T) {
+	for _, stall := range []time.Duration{-1, time.Minute} {
+		storage := newCountingS3(t, true)
+		roots := x509.NewCertPool()
+		roots.AddCert(storage.Certificate())
+		srv := &Server{S3StallTimeout: stall, ConfigureS3: func(o *s3.Options) {
+			// trust the test server, keeping the transport the Server made
+			o.HTTPClient = o.HTTPClient.(*awshttp.BuildableClient).WithTransportOptions(func(tr *http.Transport) {
+				tr.TLSClientConfig = &tls.Config{RootCAs: roots}
+			})
+		}}
+		client := newS3Client(storage.session("key"), srv.s3Settings())
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() { listBuckets(t, client) })
+		}
+		wg.Wait()
+		if got := storage.protoMajor.Load(); got != 1 {
+			t.Errorf("stall timeout %v: the request was made with HTTP/%d, want HTTP/1", stall, got)
+		}
+		if n := storage.accepted.Load(); n != 4 {
+			t.Errorf("stall timeout %v: 4 calls at once made %d connections, want one each", stall, n)
+		}
 	}
 }

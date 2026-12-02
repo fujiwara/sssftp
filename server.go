@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -102,17 +103,30 @@ type Server struct {
 	// S3MaxAttempts is how often a call to S3 is attempted before it
 	// fails. If zero, the SDK decides, which makes three attempts.
 	S3MaxAttempts int
+	// S3MaxIdleConns is the number of idle connections to one host of
+	// the storage service that are kept to be used again, over all SFTP
+	// connections. Zero means no limit, which keeps at most as many as
+	// were in use at once, each until it has been idle for a minute and
+	// a half.
+	//
+	// A limit keeps down the connections the storage service has from
+	// the gateway when little is going on. One that is lower than the
+	// requests to the storage service at once costs more than it saves:
+	// connections are then closed and opened again all the time. It has
+	// no effect if ConfigureS3 sets an HTTP client.
+	S3MaxIdleConns int
 	// ConfigureS3 changes the options of the S3 client made for each
 	// connection, after the Session has been applied to them. It is the
 	// place for tracing and metrics of the S3 calls, retries, and an HTTP
 	// client of one's own. It must not set credentials: they are the
 	// user's.
 	//
-	// The connections to the storage service that the client of a
-	// connection has open are closed when the connection ends. That is
-	// not so for an HTTP client set here, whose connections are its own:
-	// one made anew for every call of this function would leave them
-	// open until they have been idle for as long as it allows.
+	// The S3 clients of all connections use one HTTP client together,
+	// which speaks HTTP/1.1, so that connections to the storage service
+	// are used again across SFTP connections. An HTTP client set here
+	// takes its place, and should likewise be one for all calls of this
+	// function: a new one for every call would open connections for
+	// every SFTP connection and leave them to its idle timeout.
 	ConfigureS3 func(*s3.Options)
 
 	// DisableHomeDirectoryCheck turns off the check of the home directory
@@ -182,6 +196,11 @@ type Server struct {
 
 	limits   connLimits
 	shutdown shutdownState
+	// s3HTTP is the HTTP client the S3 clients of all connections share.
+	s3HTTP struct {
+		once   sync.Once
+		client aws.HTTPClient
+	}
 }
 
 // testHookHomeChecked, if set by a test, is called when the check of a
@@ -319,6 +338,12 @@ func (s *Server) s3Settings() s3Settings {
 	if st.stallTimeout == 0 {
 		st.stallTimeout = DefaultS3StallTimeout
 	}
+	// One HTTP client for the S3 clients of all connections, made with
+	// the settings as they are when the first connection logs in.
+	s.s3HTTP.once.Do(func() {
+		s.s3HTTP.client = newSharedHTTPClient(st.stallTimeout, s.S3MaxIdleConns)
+	})
+	st.httpClient = s.s3HTTP.client
 	return st
 }
 
@@ -670,11 +695,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	connGoneCtx, connGone := context.WithCancel(ctx)
 	defer connGone()
 	st := s.s3Settings()
-	s3Client, closeS3Conns := newS3Client(sess, st)
-	// Last of all, when the sessions have ended and with them the calls
-	// they made: the connections to the storage service that this
-	// connection has used are closed with it.
-	defer closeS3Conns()
+	s3Client := newS3Client(sess, st)
 	h := &handler{
 		ctx:           ctx,
 		connGone:      connGoneCtx,

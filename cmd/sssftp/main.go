@@ -54,6 +54,7 @@ type options struct {
 	otel           bool
 	s3Timeout      time.Duration
 	s3Stall        time.Duration
+	s3MaxIdle      int
 	s3Attempts     int
 	legacyAlgos    bool
 	proxyProtocol  bool
@@ -88,6 +89,7 @@ func parseOptions(args []string) (*options, error) {
 	fl.DurationVar(&o.s3Timeout, "s3-timeout", sssftp.DefaultS3Timeout, "bound of each call to S3 that carries no object data (head, list, delete); 0 means no bound")
 	fl.DurationVar(&o.s3Stall, "s3-stall-timeout", sssftp.DefaultS3StallTimeout, "fail a call to S3 when no byte moves on its connection for this long; 0 means no check")
 	fl.IntVar(&o.s3Attempts, "s3-max-attempts", 0, "attempts of a call to S3 before it fails; 0 leaves it to the SDK, which makes three")
+	fl.IntVar(&o.s3MaxIdle, "s3-max-idle-conns", 0, "idle connections to a host of the storage service kept to be used again, over all SFTP connections; 0 means no limit")
 	fl.BoolVar(&o.legacyAlgos, "legacy-algorithms", false, "also offer SHA-1 algorithms for old clients: diffie-hellman-group14-sha1, hmac-sha1-96, and ssh-rsa signatures of public keys and of an RSA host key")
 	fl.BoolVar(&o.otel, "otel", false, "report metrics and traces with OpenTelemetry over OTLP/HTTP, configured by the OTEL_* environment variables")
 	var proxyTrusted string
@@ -104,6 +106,9 @@ func parseOptions(args []string) (*options, error) {
 	}
 	if o.logFormat != "text" && o.logFormat != "json" {
 		return nil, fmt.Errorf("invalid -log-format %q: must be text or json", o.logFormat)
+	}
+	if o.s3MaxIdle < 0 {
+		return nil, errors.New("invalid -s3-max-idle-conns: must not be negative")
 	}
 	if o.maxConns < 0 || o.maxUserConns < 0 || o.maxAddrConns < 0 || o.maxOpenFiles < 0 || o.maxUploads < 0 {
 		return nil, errors.New("invalid -max-connections, -max-connections-per-user, -max-connections-per-address, -max-open-files or -max-uploads: must not be negative")
@@ -179,6 +184,7 @@ func run(ctx context.Context, args []string) error {
 		S3Timeout:                orDisabled(o.s3Timeout),
 		S3StallTimeout:           orDisabled(o.s3Stall),
 		S3MaxAttempts:            o.s3Attempts,
+		S3MaxIdleConns:           o.s3MaxIdle,
 	}
 	if o.legacyAlgos {
 		logger.Warn("offering SHA-1 algorithms for old clients")

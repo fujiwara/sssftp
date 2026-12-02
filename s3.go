@@ -41,12 +41,10 @@ type s3API interface {
 }
 
 // newS3Client builds an S3 client that acts with the credentials of sess,
-// set up as st says. The function it returns closes the connections of the
-// client, and has to be called when the client is done with: they would
-// otherwise stay open until they have been idle for a minute and a half.
-// It closes nothing if the settings give the client an HTTP client of the
-// embedding program, whose connections are its own affair.
-func newS3Client(sess *Session, st s3Settings) (client *s3.Client, closeConns func()) {
+// set up as st says. It has no connections of its own: its HTTP client is
+// the one of the settings, shared with the other clients, or the one the
+// embedding program sets.
+func newS3Client(sess *Session, st s3Settings) *s3.Client {
 	region := sess.Region
 	if region == "" {
 		region = "us-east-1"
@@ -63,9 +61,8 @@ func newS3Client(sess *Session, st s3Settings) (client *s3.Client, closeConns fu
 	if sess.Endpoint != "" {
 		opts.BaseEndpoint = aws.String(sess.Endpoint)
 	}
-	st.conns = &connTracker{}
 	st.apply(&opts)
-	return s3.New(opts), st.conns.closeAll
+	return s3.New(opts)
 }
 
 // isNotFound reports whether err from S3 means the bucket or object does not exist.
