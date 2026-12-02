@@ -81,6 +81,54 @@ A run of both is in
   password it has hashed. Cases of connections that come and go compare
   that, not transfers.
 
+## Chaos run
+
+`bench/chaos.sh` is not about speed. It does to the server what users and
+operations do to it at their worst, and then looks at what is left.
+
+```console
+$ ./bench/chaos.sh                         # a minute, 16 workers
+$ DURATION=600 WORKERS=40 ./bench/chaos.sh  # ten minutes
+$ SEED=123 ./bench/chaos.sh                # what the workers did in an earlier run
+```
+
+Workers upload, overwrite, download, rename, remove and list files of
+their own. One operation in five cuts its connection in the middle of the
+transfer, with no word to the server. Every connection sends requests of
+another size, since with the usual 32 KiB no request ever lies across the
+end of one of the server's buffers. Every twelve seconds
+(`RESTART_EVERY`) the server gets a SIGTERM with a shutdown timeout of one
+second, less than some transfers take, and is started again, except in
+the last quarter of a minute. It allows
+fewer connections and uploads than the workers want, so that its limits
+are reached all the time. It is built with the race detector.
+
+Each worker keeps a record of what each of its files may be now: after a
+transfer that was reported stored, that file; after one that was cut off,
+what was there before; after one whose outcome it could not learn, such as
+a close whose answer never came, either. At the end:
+
+- every object on the storage service is read, and has to be whole and one
+  of the things its file may be; a file that has to be there is;
+- no multipart upload is left in progress;
+- no server has reported a data race, a panic or a fatal error;
+- the last server, after the workers have gone, has the goroutines an idle
+  server has and no others. It is sent SIGQUIT for that, which makes a Go
+  program write its goroutines and exit.
+
+What it finds depends on what it looks at, so it was tried on a server
+with bugs put in on purpose. It reports a lost connection whose data is
+stored all the same, an upload that is not aborted, a goroutine left by
+every connection, a counter updated without its lock, a read buffer that
+does not wrap, and a rename that leaves its source. Two of those it
+missed at first: the goroutines, because their dump was summed up wrongly
+and two empty lists compared equal, and the read buffer, until the sizes
+of the requests varied.
+
+A failure prints the seed. The same seed makes the workers choose the same
+operations, though not at the same moments, so a problem may need several
+runs to show again. The report is `bench/work/chaos/report.md`.
+
 ## What it does not show
 
 - A connection with several files open at once.

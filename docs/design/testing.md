@@ -9,6 +9,7 @@
 | Integration tests | A real `sssftp.Server` on a local port, driven by the `github.com/pkg/sftp` client, against an S3-compatible server | Yes |
 | Client compatibility run | The reference server, driven by real SFTP client programs. See [below](#client-compatibility-run) | Yes |
 | Load test | Throughput and memory of the reference server under many transfers at once (`bench/run.sh`). Run by hand; a run is written up in [load-test.md](../load-test.md) | Yes |
+| Chaos run | The reference server with connections cut in the middle of transfers and restarts under load, and what is left afterwards (`bench/chaos.sh`). Run by hand. See [below](#chaos-run) | Yes |
 
 The upload logic is tested mostly at the unit level with a fake S3 API, because out-of-order and limit cases are hard to produce reliably through a real client.
 
@@ -34,6 +35,10 @@ The logic that runs concurrently is where a test of one case says least: the bug
 What depends on time is tested with `testing/synctest`: inside its bubble a timer fires when the test has slept that long, at once and exactly then. So the tests of a draining connection assert the instant it is closed, to the microsecond: a tenth of a second after its last file was closed, later for every reply written meanwhile, no later than a second after it began to wait. The tests of the idle timeout let a request take three hours, and those of `Shutdown` wait two minutes for a transfer, in no time. A goroutine that is left when the test ends, such as a watcher that outlives its connection, fails it.
 
 Two things to know when writing such a test. A mutex is not something the bubble waits for, so a test that deadlocks on one hangs instead of failing. And an event at the very instant a timer fires comes after the timer only if the test has waited for the bubble to settle (`synctest.Wait`) after its sleep, which the scenarios do before every event.
+
+## Chaos run
+
+The scenario tests take the pieces one at a time, with a fake storage service. What they cannot show is the pieces together with the SFTP library and the SSH layer: a connection that goes away while a request is on its way in, a shutdown that arrives in the middle of everything. `bench/chaos.sh` does that to a real server in front of a real storage server, for as long as it is given, and then checks the end state instead of the steps: every object whole and one of the things its file may be, no multipart upload left, no data race or panic in a server built with the race detector, and no goroutine left that an idle server does not have. See [bench/README.md](../../bench/README.md#chaos-run) and [ADR 0040](../ADR/0040-scenario-tests-for-concurrent-logic.md).
 
 ## Storage server for local verification
 
