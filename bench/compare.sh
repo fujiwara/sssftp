@@ -37,6 +37,18 @@ for round in $(seq 1 "$ROUNDS"); do
     done
 done
 
+# The same number of runs of both servers, and of both kinds of cases: a
+# run that failed leaves fewer, and medians of unequal numbers of runs
+# would compare nothing.
+runs=$(find "$OUT" -name 'sssftp.*.results.tsv' | wc -l)
+for kept in sssftp.*.results.tsv sssftp.*.small.tsv sftpgo.*.results.tsv sftpgo.*.small.tsv; do
+    n=$(find "$OUT" -name "$kept" | wc -l)
+    if [ "$n" != "$runs" ] || [ "$n" = 0 ]; then
+        echo "$n files $kept are kept in $OUT, and $runs runs of sssftp: run the comparison again" >&2
+        exit 1
+    fi
+done
+
 # medians KIND KEYS IDLE PEAK: for each case (the first KEYS columns) and
 # server, the median of every other column over the rounds, as
 # "case...<TAB>server<TAB>median...". A column is added first, to every
@@ -75,7 +87,7 @@ medians() {
 }
 
 {
-    echo "$(cat "$OUT/date"), $(ls "$OUT"/sssftp.*.results.tsv | wc -l) rounds, the two servers in turn; the medians. $(sed 's/^Server: //; s/\.$//' "$OUT/sssftp.version") and $(sed 's/^Server: //; s/\.$//' "$OUT/sftpgo.version")."
+    echo "$(cat "$OUT/date"), $runs rounds, the two servers in turn; the medians. $(sed 's/^Server: //; s/\.$//' "$OUT/sssftp.version") and $(sed 's/^Server: //; s/\.$//' "$OUT/sftpgo.version")."
     echo
     echo "| Transfers | Connections | File size | Server | Throughput | Peak memory | Per connection | Processor time | Temporary files |"
     echo "|---|---|---|---|---|---|---|---|---|"
