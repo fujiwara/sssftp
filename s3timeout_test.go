@@ -311,7 +311,7 @@ func TestS3SettingsConfigureComesLast(t *testing.T) {
 // The connections a client has to the storage service are closed when the
 // client is done with, and not left to the idle timeout of its transport.
 func TestS3ClientClosesItsConnections(t *testing.T) {
-	var open atomic.Int32
+	var open, accepted atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")
 		io.WriteString(w, `<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>`)
@@ -320,6 +320,7 @@ func TestS3ClientClosesItsConnections(t *testing.T) {
 		switch state {
 		case http.StateNew:
 			open.Add(1)
+			accepted.Add(1)
 		case http.StateClosed, http.StateHijacked:
 			open.Add(-1)
 		}
@@ -361,12 +362,15 @@ func TestS3ClientClosesItsConnections(t *testing.T) {
 		if !settled(0) {
 			t.Errorf("stall timeout %v: %d connections are open after the client was done with", st.stallTimeout, open.Load())
 		}
-		// A client that is done with opens no more.
+		// A client that is done with opens no more, not even one that
+		// is closed at once.
+		before := accepted.Load()
 		if _, err := client.ListBuckets(t.Context(), &s3.ListBucketsInput{}); err == nil {
 			t.Errorf("stall timeout %v: a call was made on a client that was done with", st.stallTimeout)
 		}
-		if !settled(0) {
-			t.Errorf("stall timeout %v: %d connections are open after a call on a client that was done with", st.stallTimeout, open.Load())
+		time.Sleep(50 * time.Millisecond)
+		if n := accepted.Load() - before; n != 0 || open.Load() != 0 {
+			t.Errorf("stall timeout %v: a call on a client that was done with opened %d connections, of which %d are open", st.stallTimeout, n, open.Load())
 		}
 	}
 

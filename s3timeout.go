@@ -67,6 +67,13 @@ func (t *connTracker) track(conn net.Conn) (net.Conn, error) {
 	return tc, nil
 }
 
+// isClosed reports whether closeAll has been called.
+func (t *connTracker) isClosed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closed
+}
+
 // closeAll closes the connections that are open, and every one that is
 // opened later.
 func (t *connTracker) closeAll() {
@@ -112,6 +119,12 @@ func (st s3Settings) apply(opts *s3.Options) {
 				dial = (&net.Dialer{}).DialContext
 			}
 			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				// Not even a connection that is closed at once: the
+				// client is done with. track looks again, for a client
+				// that is done with while this one is being opened.
+				if st.conns != nil && st.conns.isClosed() {
+					return nil, net.ErrClosed
+				}
 				conn, err := dial(ctx, network, addr)
 				if err != nil {
 					return nil, err
