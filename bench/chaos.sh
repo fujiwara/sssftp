@@ -104,13 +104,12 @@ goroutines "$WORK/gateway.$runs.log" > "$WORK/goroutines.idle"
 
 # --- the run
 start_gateway
-restarts=0
 if [ "$RESTART_EVERY" != 0 ]; then
-    restarts=$(((DURATION - 15) / RESTART_EVERY))
-fi
-if [ "$restarts" -gt 0 ]; then
     (
-        for _ in $(seq 1 "$restarts"); do
+        # By the clock, not by a count: a shutdown takes time too, and
+        # the last one must be over well before the workers end.
+        last=$((SECONDS + DURATION - 15))
+        while [ $((SECONDS + RESTART_EVERY)) -le "$last" ]; do
             sleep "$RESTART_EVERY"
             pid=$(cat "$WORK/gateway.pid")
             kill -TERM "$pid" 2>/dev/null || true
@@ -134,7 +133,7 @@ if [ "$restarts" -gt 0 ]; then
     ) &
     restarter_pid=$!
 fi
-echo "==> chaos for $DURATION s with $WORKERS workers, $restarts restarts of the server"
+echo "==> chaos for $DURATION s with $WORKERS workers"
 "$WORK/chaos" -addr "127.0.0.1:$PORT" -user "$ACCESS_KEY" -password "$SECRET_KEY" \
     -host-key "$WORK/keys/host_key.pub" -endpoint "http://127.0.0.1:$BACKEND_PORT" \
     -workers "$WORKERS" -duration "${DURATION}s" ${SEED:+-seed "$SEED"} > "$WORK/chaos.out" 2> "$WORK/chaos.err" &
