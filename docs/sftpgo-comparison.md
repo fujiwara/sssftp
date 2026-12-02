@@ -50,7 +50,7 @@ One file per connection:
 | download | 1 | 1024 MiB | sssftp | 186 MiB/s | 30 MiB | 13.0 MiB | 9.9 s | |
 | | | | SFTPGo | 172 MiB/s | 56 MiB | 16.0 MiB | 15.8 s | 1015 MiB |
 | upload | 10 | 128 MiB | sssftp | 531 MiB/s | 385 MiB | 36.8 MiB | 10.8 s | |
-| | | | SFTPGo | 476 MiB/s | 413 MiB | 37.3 MiB | 14.0 s | 1280 MiB |
+| | | | SFTPGo | 476 MiB/s | 413 MiB | 37.2 MiB | 14.0 s | 1280 MiB |
 | download | 10 | 128 MiB | sssftp | 895 MiB/s | 92 MiB | 7.5 MiB | 7.8 s | |
 | | | | SFTPGo | 574 MiB/s | 134 MiB | 9.4 MiB | 14.3 s | 1276 MiB |
 | upload | 50 | 32 MiB | sssftp | 529 MiB/s | 1383 MiB | 27.3 MiB | 15.5 s | |
@@ -60,7 +60,7 @@ One file per connection:
 | upload | 100 | 16 MiB | sssftp | 521 MiB/s | 1876 MiB | 18.6 MiB | 16.6 s | |
 | | | | SFTPGo | 476 MiB/s | 1979 MiB | 19.4 MiB | 19.7 s | 874 MiB |
 | download | 100 | 16 MiB | sssftp | 871 MiB/s | 537 MiB | 5.2 MiB | 11.1 s | |
-| | | | SFTPGo | 599 MiB/s | 334 MiB | 2.9 MiB | 17.4 s | 1202 MiB |
+| | | | SFTPGo | 599 MiB/s | 334 MiB | 3.0 MiB | 17.4 s | 1202 MiB |
 
 Small files, 50 connections each transferring its files one after
 another:

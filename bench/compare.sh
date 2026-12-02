@@ -5,14 +5,19 @@
 #
 #   ./bench/compare.sh              three rounds
 #   ROUNDS=5 ./bench/compare.sh
+#   TABLES_ONLY=1 ./bench/compare.sh  the tables again, from the runs kept
 set -euo pipefail
 
 ROUNDS=${ROUNDS:-3}
 
 cd "$(dirname "$0")/.."
 OUT=$(pwd)/bench/compare
-rm -rf "$OUT"
-mkdir -p "$OUT"
+if [ -z "${TABLES_ONLY:-}" ]; then
+    rm -rf "$OUT"
+    mkdir -p "$OUT"
+else
+    ROUNDS=0
+fi
 
 # The two servers in turn, so that whatever changes on the machine during
 # the run changes for both.
@@ -27,13 +32,18 @@ for round in $(seq 1 "$ROUNDS"); do
     done
 done
 
-# medians KIND KEYS: for each case (the first KEYS columns) and server, the
-# median of every other column over the rounds, as
-# "case...<TAB>server<TAB>median..."
+# medians KIND KEYS IDLE PEAK: for each case (the first KEYS columns) and
+# server, the median of every other column over the rounds, as
+# "case...<TAB>server<TAB>median...". A column is added first, to every
+# run by itself: the memory per connection, which is the peak (column
+# PEAK) less the memory before the transfers (column IDLE), divided by the
+# connections (the second column). Its median is that of the runs, not the
+# difference of two medians.
 medians() {
-    local kind=$1 keys=$2 server
+    local kind=$1 keys=$2 idle=$3 peak=$4 server
     for server in sssftp sftpgo; do
-        cat "$OUT/$server".*."$kind".tsv | awk -F'\t' -v keys="$keys" -v server="$server" '
+        cat "$OUT/$server".*."$kind".tsv | awk -F'\t' -v OFS='\t' -v idle="$idle" -v peak="$peak" '
+            { print $0, ($peak - $idle) / $2 }' | awk -F'\t' -v keys="$keys" -v server="$server" '
             {
                 k = $1
                 for (i = 2; i <= keys; i++) k = k "\t" $i
@@ -60,27 +70,27 @@ medians() {
 }
 
 {
-    echo "$(date -u +%Y-%m-%d), $ROUNDS rounds, the two servers in turn; the medians. $(sed 's/^Server: //; s/\.$//' "$OUT/sssftp.version") and $(sed 's/^Server: //; s/\.$//' "$OUT/sftpgo.version")."
+    echo "$(date -u +%Y-%m-%d), $(ls "$OUT"/sssftp.*.results.tsv | wc -l) rounds, the two servers in turn; the medians. $(sed 's/^Server: //; s/\.$//' "$OUT/sssftp.version") and $(sed 's/^Server: //; s/\.$//' "$OUT/sftpgo.version")."
     echo
     echo "| Transfers | Connections | File size | Server | Throughput | Peak memory | Per connection | Processor time | Temporary files |"
     echo "|---|---|---|---|---|---|---|---|---|"
-    # mode conns mib | server | seconds rate idle peak cpu temp
-    medians results 3 | awk -F'\t' '{
+    # mode conns mib | server | seconds rate idle peak cpu temp per-connection
+    medians results 3 6 7 | awk -F'\t' '{
         name = ($4 == "sftpgo") ? "SFTPGo" : "sssftp"
         first = ($4 == "sssftp")
         temp = ($10 > 0) ? sprintf("%d MiB", $10) : ""
         printf "| %s | %s | %s | %s | %d MiB/s | %d MiB | %.1f MiB | %.1f s | %s |\n",
-            first ? $1 : "", first ? $2 : "", first ? $3 " MiB" : "", name, $6, $8, ($8 - $7) / $2, $9, temp
+            first ? $1 : "", first ? $2 : "", first ? $3 " MiB" : "", name, $6, $8, $11, $9, temp
     }'
     echo
     echo "| Transfers | Files of each | File size | Server | Files per second | Peak memory | Per connection | Processor time |"
     echo "|---|---|---|---|---|---|---|---|"
-    # mode conns files kib | server | seconds rate idle peak cpu temp
-    medians small 4 | awk -F'\t' '{
+    # mode conns files kib | server | seconds rate idle peak cpu temp per-connection
+    medians small 4 7 8 | awk -F'\t' '{
         name = ($5 == "sftpgo") ? "SFTPGo" : "sssftp"
         first = ($5 == "sssftp")
         printf "| %s | %s | %s | %s | %d | %d MiB | %.1f MiB | %.1f s |\n",
-            first ? $1 : "", first ? $3 : "", first ? $4 " KiB" : "", name, $7, $9, ($9 - $8) / $2, $10
+            first ? $1 : "", first ? $3 : "", first ? $4 " KiB" : "", name, $7, $9, $12, $10
     }'
 } | sed 's/|  |/| |/g; s/|  |/| |/g' > "$OUT/tables.md"
 cat "$OUT/tables.md"
