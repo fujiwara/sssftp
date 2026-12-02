@@ -308,8 +308,11 @@ func (w *worker) download(name string, cut bool) {
 	var dst io.Writer = h
 	if cut {
 		at := w.rng.Int64N(want.size + 1)
+		cutDone := false
 		dst = writerFunc(func(p []byte) (int, error) {
-			if at -= int64(len(p)); at <= 0 {
+			// once: more can be written before the transfer notices
+			if at -= int64(len(p)); at <= 0 && !cutDone {
+				cutDone = true
 				w.kill()
 			}
 			return h.Write(p)
