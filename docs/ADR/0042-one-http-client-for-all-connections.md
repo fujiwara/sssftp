@@ -28,6 +28,8 @@ With HTTP/2 that would be different. All requests to a host would then share one
 - No limit on the connections in use to a host, where the SDK's default of 2,048 would make requests wait.
 - The check of an access key at a password login shares connections as well, among such checks, in a client of the package, since it has no `Server`.
 - An HTTP client that the embedding program sets in `ConfigureS3` takes the place of the shared one, as before.
+- The shared client is handed to the SDK frozen. The SDK copies a client that can be built on when an S3 client is made with another defaults mode than the legacy one, and every copy would have connections of its own: sharing would stop without a sign.
+- `Server.ConfigureS3Transport` changes the transport of the shared client before it is first used, for what an embedding program could so far do to the client inside `ConfigureS3`: trusting a private certificate authority, a proxy, a dialer. What the Server needs is set after it.
 - The connections are no longer closed with the SFTP connection: they are not its own any more. This supersedes ADR 0041 in that.
 
 ## Consequences

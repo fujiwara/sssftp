@@ -163,6 +163,6 @@ The reference server has `-s3-timeout`, `-s3-stall-timeout`, `-s3-max-attempts` 
 
 ## Observability
 
-Logs go to `Server.Logger`, audit events to `Server.EventHook`, and metrics and traces through `Server.Observer`, which the `otelsftp` package implements with OpenTelemetry. `Server.ConfigureS3` changes the options of the S3 client made for each connection, which is where the tracing of S3 calls, a retry policy, or an HTTP client of one's own is set. See [observability.md](observability.md).
+Logs go to `Server.Logger`, audit events to `Server.EventHook`, and metrics and traces through `Server.Observer`, which the `otelsftp` package implements with OpenTelemetry. `Server.ConfigureS3` changes the options of the S3 client made for each connection, which is where the tracing of S3 calls, a retry policy, or an HTTP client of one's own is set. `Server.ConfigureS3Transport` changes the transport of the HTTP client those clients share, for TLS settings and proxies. See [observability.md](observability.md).
 
 Events never contain secrets (passwords, secret access keys).

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/pkg/sftp"
@@ -28,7 +28,7 @@ func newTestS3(t *testing.T, st s3Settings, handler http.HandlerFunc) *s3.Client
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	// the HTTP client a Server with these settings would give its clients
-	st.httpClient = newSharedHTTPClient(st.stallTimeout, 0)
+	st.httpClient = newSharedHTTPClient(st.stallTimeout, 0, nil)
 	return newS3Client(&Session{
 		Endpoint:     srv.URL,
 		UsePathStyle: true,
@@ -212,12 +212,10 @@ func TestStallTimeoutWithConcurrentRequestsOverTLS(t *testing.T) {
 		Endpoint:     srv.URL,
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
-	}, s3Settings{httpClient: newSharedHTTPClient(400*time.Millisecond, 0), maxAttempts: 1, configure: func(o *s3.Options) {
-		// trust the test server, keeping the transport the settings made
-		o.HTTPClient = o.HTTPClient.(*awshttp.BuildableClient).WithTransportOptions(func(tr *http.Transport) {
-			tr.TLSClientConfig = &tls.Config{RootCAs: roots}
-		})
-	}})
+	}, s3Settings{maxAttempts: 1, httpClient: newSharedHTTPClient(400*time.Millisecond, 0, func(tr *http.Transport) {
+		// trust the test server
+		tr.TLSClientConfig = &tls.Config{RootCAs: roots}
+	})})
 	get := func(key string) (int, error) {
 		out, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: new("bucket"), Key: &key})
 		if err != nil {
@@ -297,7 +295,7 @@ func TestS3MaxAttempts(t *testing.T) {
 func TestS3SettingsConfigureComesLast(t *testing.T) {
 	var opts s3.Options
 	own := &http.Client{}
-	s3Settings{httpClient: newSharedHTTPClient(time.Minute, 0), maxAttempts: 2, configure: func(o *s3.Options) {
+	s3Settings{httpClient: newSharedHTTPClient(time.Minute, 0, nil), maxAttempts: 2, configure: func(o *s3.Options) {
 		if o.HTTPClient == nil || o.RetryMaxAttempts != 2 {
 			t.Errorf("the settings were not applied before the function: client=%v attempts=%d", o.HTTPClient, o.RetryMaxAttempts)
 		}
@@ -396,6 +394,16 @@ func TestS3ClientsShareConnections(t *testing.T) {
 	if n := storage.accepted.Load() - before; n != 1 {
 		t.Errorf("20 checks of access keys made %d connections, want 1", n)
 	}
+	// Sharing holds with a defaults mode of the SDK that is not the legacy
+	// one, for which the SDK would copy a client that it can build on.
+	before = storage.accepted.Load()
+	modes := &Server{ConfigureS3: func(o *s3.Options) { o.DefaultsMode = aws.DefaultsModeStandard }}
+	for i := range 20 {
+		listBuckets(t, newS3Client(storage.session(fmt.Sprintf("mode-%d", i)), modes.s3Settings()))
+	}
+	if n := storage.accepted.Load() - before; n != 1 {
+		t.Errorf("20 clients with another defaults mode made %d connections, want 1", n)
+	}
 	// Another Server has connections of its own.
 	before = storage.accepted.Load()
 	listBuckets(t, newS3Client(storage.session("other"), (&Server{}).s3Settings()))
@@ -443,11 +451,11 @@ func TestSharedHTTPClientSpeaksHTTP1(t *testing.T) {
 		storage := newCountingS3(t, true)
 		roots := x509.NewCertPool()
 		roots.AddCert(storage.Certificate())
-		srv := &Server{S3StallTimeout: stall, ConfigureS3: func(o *s3.Options) {
-			// trust the test server, keeping the transport the Server made
-			o.HTTPClient = o.HTTPClient.(*awshttp.BuildableClient).WithTransportOptions(func(tr *http.Transport) {
-				tr.TLSClientConfig = &tls.Config{RootCAs: roots}
-			})
+		srv := &Server{S3StallTimeout: stall, ConfigureS3Transport: func(tr *http.Transport) {
+			// trust the test server, and ask for HTTP/2, which the
+			// Server is to refuse all the same
+			tr.TLSClientConfig = &tls.Config{RootCAs: roots}
+			tr.ForceAttemptHTTP2 = true
 		}}
 		client := newS3Client(storage.session("key"), srv.s3Settings())
 		var wg sync.WaitGroup

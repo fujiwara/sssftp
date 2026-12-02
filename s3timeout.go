@@ -55,8 +55,19 @@ type s3Settings struct {
 // and a half. A limit below what is in use at once would have connections
 // closed and opened again all the time. Nor is there a limit on the
 // connections to a host in use: one would make requests wait.
-func newSharedHTTPClient(stallTimeout time.Duration, maxIdle int) aws.HTTPClient {
+//
+// configure, if not nil, changes the transport first, from the defaults of
+// the SDK: what is said above is set after it, and the stall timeout wraps
+// the dialer it leaves.
+//
+// The client is frozen: the SDK copies a client it can build on when an
+// S3 client is made with another defaults mode than the legacy one, and
+// each copy would have connections of its own.
+func newSharedHTTPClient(stallTimeout time.Duration, maxIdle int, configure func(*http.Transport)) aws.HTTPClient {
 	return awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		if configure != nil {
+			configure(tr)
+		}
 		tr.ForceAttemptHTTP2 = false
 		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 		tr.MaxIdleConns = 0
@@ -79,13 +90,13 @@ func newSharedHTTPClient(stallTimeout time.Duration, maxIdle int) aws.HTTPClient
 			}
 			return &stallConn{Conn: conn, timeout: stallTimeout}, nil
 		}
-	})
+	}).Freeze()
 }
 
 // defaultHTTPClient is the HTTP client of the S3 clients that are made
 // without a Server: those that verify an access key.
 var defaultHTTPClient = sync.OnceValue(func() aws.HTTPClient {
-	return newSharedHTTPClient(DefaultS3StallTimeout, 0)
+	return newSharedHTTPClient(DefaultS3StallTimeout, 0, nil)
 })
 
 // apply sets up opts for the settings, before the embedding program's own

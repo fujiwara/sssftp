@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -115,6 +116,14 @@ type Server struct {
 	// connections are then closed and opened again all the time. It has
 	// no effect if ConfigureS3 sets an HTTP client.
 	S3MaxIdleConns int
+	// ConfigureS3Transport changes the transport of the HTTP client that
+	// the S3 clients of all connections share, once, before it is first
+	// used: the certificate authorities the storage service is trusted
+	// by, a proxy, a dialer. It gets the transport with the defaults of
+	// the SDK. Afterwards the Server sets what it needs itself: HTTP/1.1
+	// only, the idle connections S3MaxIdleConns says, no limit on the
+	// connections in use, and the stall timeout around the dialer.
+	ConfigureS3Transport func(*http.Transport)
 	// ConfigureS3 changes the options of the S3 client made for each
 	// connection, after the Session has been applied to them. It is the
 	// place for tracing and metrics of the S3 calls, retries, and an HTTP
@@ -123,10 +132,12 @@ type Server struct {
 	//
 	// The S3 clients of all connections use one HTTP client together,
 	// which speaks HTTP/1.1, so that connections to the storage service
-	// are used again across SFTP connections. An HTTP client set here
-	// takes its place, and should likewise be one for all calls of this
-	// function: a new one for every call would open connections for
-	// every SFTP connection and leave them to its idle timeout.
+	// are used again across SFTP connections. Its transport is changed
+	// with ConfigureS3Transport, not here: the client cannot be built
+	// on. An HTTP client set here takes its place, and should likewise
+	// be one for all calls of this function: a new one for every call
+	// would open connections for every SFTP connection and leave them
+	// to its idle timeout.
 	ConfigureS3 func(*s3.Options)
 
 	// DisableHomeDirectoryCheck turns off the check of the home directory
@@ -341,7 +352,7 @@ func (s *Server) s3Settings() s3Settings {
 	// One HTTP client for the S3 clients of all connections, made with
 	// the settings as they are when the first connection logs in.
 	s.s3HTTP.once.Do(func() {
-		s.s3HTTP.client = newSharedHTTPClient(st.stallTimeout, s.S3MaxIdleConns)
+		s.s3HTTP.client = newSharedHTTPClient(st.stallTimeout, s.S3MaxIdleConns, s.ConfigureS3Transport)
 	})
 	st.httpClient = s.s3HTTP.client
 	return st
