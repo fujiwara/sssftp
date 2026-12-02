@@ -125,6 +125,10 @@ missed at first: the goroutines, because their dump was summed up wrongly
 and two empty lists compared equal, and the read buffer, until the sizes
 of the requests varied.
 
+Its first find in the server as it was: a connection to the storage
+service left open for a minute and a half after every SFTP connection
+([ADR 0041](../docs/ADR/0041-close-storage-connections-with-the-sftp-connection.md)).
+
 A failure prints the seed. The same seed makes the workers choose the same
 operations, though not at the same moments, so a problem may need several
 runs to show again. The report is `bench/work/chaos/report.md`.

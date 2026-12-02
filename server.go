@@ -107,6 +107,12 @@ type Server struct {
 	// place for tracing and metrics of the S3 calls, retries, and an HTTP
 	// client of one's own. It must not set credentials: they are the
 	// user's.
+	//
+	// The connections to the storage service that the client of a
+	// connection has open are closed when the connection ends. That is
+	// not so for an HTTP client set here, whose connections are its own:
+	// one made anew for every call of this function would leave them
+	// open until they have been idle for as long as it allows.
 	ConfigureS3 func(*s3.Options)
 
 	// DisableHomeDirectoryCheck turns off the check of the home directory
@@ -664,10 +670,15 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	connGoneCtx, connGone := context.WithCancel(ctx)
 	defer connGone()
 	st := s.s3Settings()
+	s3Client, closeS3Conns := newS3Client(sess, st)
+	// Last of all, when the sessions have ended and with them the calls
+	// they made: the connections to the storage service that this
+	// connection has used are closed with it.
+	defer closeS3Conns()
 	h := &handler{
 		ctx:           ctx,
 		connGone:      connGoneCtx,
-		client:        withQuickTimeout(newS3Client(sess, st), st.timeout),
+		client:        withQuickTimeout(s3Client, st.timeout),
 		resolver:      pathStyleResolver{},
 		uploadCfg:     s.uploadConfig(),
 		maxRenameSize: s.MaxRenameSize,

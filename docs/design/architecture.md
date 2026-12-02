@@ -24,6 +24,8 @@ S3-compatible object storage (existing service)
 
 The gateway holds no storage credentials of its own. Each SSH connection gets an S3 client built from the credentials that authentication returned for that user, so authorization stays in the storage service. See [authentication.md](authentication.md).
 
+That client has connections of its own to the storage service, and they are closed when the SSH connection ends, not left to an idle timeout: a gateway that serves many short connections would otherwise hold thousands of them. See [ADR 0041](../ADR/0041-close-storage-connections-with-the-sftp-connection.md).
+
 The gateway keeps no state on local disk. Any number of instances can run behind a layer 4 load balancer as long as they share the SSH host key.
 
 ## Package layout

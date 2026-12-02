@@ -200,6 +200,7 @@ Worth an alert: operations with the outcome `limit_exceeded` (a limit is too low
 - **Scope the credentials.** They are the only access control there is.
 - **Timeouts.** A call to S3 that is answered at once (head, list, delete, and the start and the abort of a multipart upload) is given 30 seconds (`S3Timeout`). Calls that carry data or take as long as the object is large have no such bound: reads, the upload of parts, the completion of a multipart upload, and the copy behind a rename. What ends those when they hang is `S3StallTimeout`, which fails a call when no byte has moved on its connection for 5 minutes. A storage service that takes longer than that to complete a large multipart upload or a copy in silence needs a longer one.
 - **An HTTP client of your own removes the stall timeout.** It is built into the HTTP client the library makes. If `ConfigureS3` sets another, nothing ends a stalled transfer unless that client does: give it an equivalent, a deadline on reads and writes of its connections that is renewed while bytes move.
+- **An HTTP client of your own keeps its connections.** The library closes the connections to the storage service that an SFTP connection has used when it ends. It does not close those of a client you set in `ConfigureS3`. Set one client that all connections share, not one made in every call of the function: those would each keep connections open until their idle timeout, and a service with many short connections runs out of file descriptors that way.
 
 ## What to tell your users
 
