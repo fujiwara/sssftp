@@ -134,6 +134,9 @@ deployment, where the network and the storage service set the pace. What
 carries over is that many connections together move several times what
 one does.
 
+[sftpgo-comparison.md](sftpgo-comparison.md) has the same transfers
+through SFTPGo, to judge these figures by.
+
 ## What it changed
 
 The first run showed downloads using as much memory as uploads, about
