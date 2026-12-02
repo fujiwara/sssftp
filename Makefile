@@ -31,7 +31,10 @@ test:
 # under testdata/fuzz and then runs with the other tests.
 FUZZTIME ?= 30s
 fuzz:
-	@go test -list '^Fuzz' . | grep '^Fuzz' | while read -r f; do \
+	@list=$$(go test -list '^Fuzz' .) || { echo "$$list"; exit 1; }; \
+	names=$$(echo "$$list" | grep '^Fuzz'); \
+	[ -n "$$names" ] || { echo "no fuzz tests found"; exit 1; }; \
+	for f in $$names; do \
 		echo "== $$f"; \
 		go test -run '^$$' -fuzz "^$$f\$$" -fuzztime $(FUZZTIME) . || exit 1; \
 	done

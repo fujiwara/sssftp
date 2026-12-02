@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/pprof"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -286,7 +287,11 @@ type uploadScenario struct {
 	// faulty is set if the scenario does anything that can make the
 	// upload fail.
 	faulty bool
-	api    *strictUploadAPI
+	// mustFail is set if the scenario makes writes that an upload has to
+	// refuse, whatever else happens: accepting them would store a file
+	// the client did not send.
+	mustFail bool
+	api      *strictUploadAPI
 }
 
 type uploadWrite struct {
@@ -333,12 +338,26 @@ func newUploadScenario(c *chooser) *uploadScenario {
 	// What a client must not do.
 	if len(s.writes) > 0 {
 		switch c.n(12) {
-		case 1: // a write twice
+		case 1: // a write twice: at the end, or right away, when the
+			// first may still be held for the ones before it
 			i := c.n(len(s.writes))
-			s.writes = append(s.writes, s.writes[i])
-			s.faulty = true
+			if c.oneIn(2) {
+				s.writes = append(s.writes, s.writes[i])
+			} else {
+				s.writes = slices.Insert(s.writes, i+1, s.writes[i])
+			}
+			s.faulty, s.mustFail = true, true
 		case 2: // a write left out
 			i := c.n(len(s.writes))
+			// Without the last one the file is only shorter. Without
+			// another it has a gap.
+			last := 0
+			for j, w := range s.writes {
+				if w.off > s.writes[last].off {
+					last = j
+				}
+			}
+			s.mustFail = i != last
 			s.writes = append(s.writes[:i], s.writes[i+1:]...)
 			s.faulty = true
 		case 3: // far out of order
@@ -349,7 +368,7 @@ func newUploadScenario(c *chooser) *uploadScenario {
 			w := s.writes[c.n(len(s.writes))]
 			if w.n > 1 {
 				s.writes = append(s.writes, uploadWrite{w.off + 1, w.n - 1})
-				s.faulty = true
+				s.faulty, s.mustFail = true, true
 			}
 		}
 	}
@@ -361,8 +380,11 @@ func newUploadScenario(c *chooser) *uploadScenario {
 	if c.oneIn(3) {
 		s.workers = 2 + c.n(7)
 		// Which write a worker gets first is the scheduler's choice, so
-		// the reorder limit can be passed.
-		s.faulty = true
+		// the reorder limit can be passed, unless the whole file is
+		// within it: then any order has to work.
+		if len(s.data) > s.cfg.reorderLimit {
+			s.faulty = true
+		}
 	}
 
 	// What the storage service does wrong.
@@ -575,6 +597,9 @@ func (s *uploadScenario) run(t *testing.T) {
 		case !up.completed && up.abortTried == 0:
 			t.Errorf("%s was not completed, and no abort was tried", id)
 		}
+	}
+	if s.mustFail && err == nil {
+		t.Error("writes that must be refused were made and the close succeeded")
 	}
 	// A scenario in which nothing goes wrong ends with the file stored.
 	if !s.faulty && err != nil {
