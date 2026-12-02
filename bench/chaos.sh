@@ -114,8 +114,21 @@ if [ "$restarts" -gt 0 ]; then
             sleep "$RESTART_EVERY"
             pid=$(cat "$WORK/gateway.pid")
             kill -TERM "$pid" 2>/dev/null || true
-            # the server is a child of the script, not of this subshell
-            while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+            # The server is a child of the script, not of this subshell,
+            # so it is watched, not waited for. One that has not ended
+            # after a minute is stuck in its shutdown: it is made to
+            # write its goroutines, which also ends it, and the run goes
+            # on to report that.
+            for _ in $(seq 1 600); do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.1
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+                echo "$pid" >> "$WORK/stuck"
+                kill -QUIT "$pid" 2>/dev/null || true
+                sleep 2
+                kill -KILL "$pid" 2>/dev/null || true
+            fi
             touch "$WORK/restart"
         done
     ) &
@@ -186,6 +199,10 @@ problems=0
         fi
     done
     echo "- $runs servers, checked for data races, panics and fatal errors: $problems with one."
+    if [ -e "$WORK/stuck" ]; then
+        problems=$((problems + 1))
+        echo "- $(wc -l < "$WORK/stuck") servers had not ended a minute after their SIGTERM, with a shutdown timeout of $SHUTDOWN_TIMEOUT, and were killed. Their logs end with their goroutines."
+    fi
     echo
     echo "## Goroutines of the last server, after the workers had gone"
     echo

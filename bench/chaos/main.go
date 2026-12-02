@@ -550,7 +550,7 @@ func check(cfg *config, endpoint string, ws []*worker, st *stats) (objects, uplo
 			key := aws.ToString(obj.Key)
 			var id int
 			var rest string
-			if n, _ := fmt.Sscanf(key, "w%02d/%s", &id, &rest); n < 1 || id < 0 || id >= len(ws) || !strings.HasPrefix(key, fmt.Sprintf("w%02d/", id)) {
+			if n, _ := fmt.Sscanf(key, "w%d/%s", &id, &rest); n < 1 || id < 0 || id >= len(ws) || !strings.HasPrefix(key, fmt.Sprintf("w%02d/", id)) {
 				st.problem("the object %q is not a file of any worker", key)
 				continue
 			}
