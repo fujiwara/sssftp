@@ -69,6 +69,7 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | `-s3-timeout` | `30s` | Bound of each call to S3 that carries no object data (head, list, delete). `0` means no bound |
 | `-s3-stall-timeout` | `5m` | Fail a call to S3 when no byte moves on its connection for this long. `0` means no check |
 | `-s3-max-attempts` | `0` | Attempts of a call to S3 before it fails. `0` leaves it to the SDK, which makes three |
+| `-s3-max-idle-conns` | `0` | Idle connections to a host of the storage service kept to be used again, over all SFTP connections. `0` means no limit |
 | `-legacy-algorithms` | `false` | Also offer SHA-1 algorithms for old clients: `diffie-hellman-group14-sha1`, `hmac-sha1-96`, and `ssh-rsa` signatures of public keys and of an RSA host key |
 | `-otel` | `false` | Report metrics and traces with OpenTelemetry over OTLP/HTTP, configured by the `OTEL_*` environment variables |
 | `-proxy-protocol` | `false` | Read the client address from a PROXY protocol header (v1 or v2), for use behind a load balancer |

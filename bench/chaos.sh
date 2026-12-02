@@ -80,15 +80,21 @@ start_gateway() {
 # Goroutines that have none are the runtime's own, which come and go.
 goroutines() { # LOG
     awk '
-        /^goroutine [0-9]+ / { inside = 1; found = 0; next }
-        /^$/ { inside = 0; next }
-        inside && !found && /^[^\t ]/ {
-            fn = $0
-            sub(/\(.*/, "", fn)
-            sub(/^created by /, "", fn)
-            sub(/ in goroutine.*/, "", fn)
-            if (fn !~ /^(runtime|internal\/|sync|time|os\/signal|syscall)[.\/]/) { print fn; found = 1 }
+        function flush() { if (inside && !pooled && fn != "") print fn; inside = 0 }
+        /^goroutine [0-9]+ / { flush(); inside = 1; pooled = 0; fn = ""; next }
+        /^$/ { flush(); next }
+        # The connections to the storage service that wait to be used
+        # again are no leak: the server keeps them on purpose, for a
+        # minute and a half.
+        inside && /net\/http\.\(\*persistConn\)\.(readLoop|writeLoop)/ { pooled = 1 }
+        inside && fn == "" && /^[^\t ]/ {
+            f = $0
+            sub(/\(.*/, "", f)
+            sub(/^created by /, "", f)
+            sub(/ in goroutine.*/, "", f)
+            if (f !~ /^(runtime|internal\/|sync|time|os\/signal|syscall)[.\/]/) fn = f
         }
+        END { flush() }
     ' "$1" | sort | uniq -c | sort -rn
 }
 

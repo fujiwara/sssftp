@@ -24,7 +24,7 @@ S3-compatible object storage (existing service)
 
 The gateway holds no storage credentials of its own. Each SSH connection gets an S3 client built from the credentials that authentication returned for that user, so authorization stays in the storage service. See [authentication.md](authentication.md).
 
-That client has connections of its own to the storage service, and they are closed when the SSH connection ends, not left to an idle timeout: a gateway that serves many short connections would otherwise hold thousands of them. See [ADR 0041](../ADR/0041-close-storage-connections-with-the-sftp-connection.md).
+The S3 clients of all connections use one HTTP client together, so a connection to the storage service is used again by the next request, whichever SSH connection makes it. A login then costs no connection to the storage service and no TLS handshake. The HTTP client speaks HTTP/1.1, so that every request has a connection to itself, and keeps its idle connections for a minute and a half, as many as were in use at once unless `S3MaxIdleConns` sets a limit. Connections carry no credentials: each request is signed for its user. See [ADR 0042](../ADR/0042-one-http-client-for-all-connections.md).
 
 The gateway keeps no state on local disk. Any number of instances can run behind a layer 4 load balancer as long as they share the SSH host key.
 
@@ -157,12 +157,12 @@ The calls that move a file, and the two that S3 works on for as long as the obje
 
 A call that times out is attempted again like any other failure, within the attempts allowed. A download is the exception: once its body is being read, a stall fails the read of the client, which can ask again.
 
-The stall timeout is implemented in the connections of the HTTP client that the gateway gives the SDK, which for that reason speaks HTTP/1.1 only: with HTTP/2 several requests share a connection, and the bytes of one would hide the stall of another. It has no effect when `ConfigureS3` replaces that client. See [ADR 0027](../ADR/0027-timeouts-of-s3-calls.md).
+The stall timeout is implemented in the connections of the HTTP client that the gateway gives the SDK, which speaks HTTP/1.1 only: with HTTP/2 several requests share a connection, and the bytes of one would hide the stall of another. It has no effect when `ConfigureS3` replaces that client. See [ADR 0027](../ADR/0027-timeouts-of-s3-calls.md).
 
-The reference server has `-s3-timeout`, `-s3-stall-timeout` and `-s3-max-attempts`.
+The reference server has `-s3-timeout`, `-s3-stall-timeout`, `-s3-max-attempts` and `-s3-max-idle-conns`.
 
 ## Observability
 
-Logs go to `Server.Logger`, audit events to `Server.EventHook`, and metrics and traces through `Server.Observer`, which the `otelsftp` package implements with OpenTelemetry. `Server.ConfigureS3` changes the options of the S3 client made for each connection, which is where the tracing of S3 calls, a retry policy, or an HTTP client of one's own is set. See [observability.md](observability.md).
+Logs go to `Server.Logger`, audit events to `Server.EventHook`, and metrics and traces through `Server.Observer`, which the `otelsftp` package implements with OpenTelemetry. `Server.ConfigureS3` changes the options of the S3 client made for each connection, which is where the tracing of S3 calls, a retry policy, or an HTTP client of one's own is set. `Server.ConfigureS3Transport` changes the transport of the HTTP client those clients share, for TLS settings and proxies. See [observability.md](observability.md).
 
 Events never contain secrets (passwords, secret access keys).

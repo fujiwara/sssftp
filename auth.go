@@ -140,8 +140,7 @@ func (a *AccessKeyAuthenticator) AuthenticatePassword(ctx context.Context, req *
 func VerifyByListBuckets(ctx context.Context, sess *Session) error {
 	// The call is bounded by ctx, which the Server gives the deadline of
 	// the handshake.
-	client, closeConns := newS3Client(sess, s3Settings{stallTimeout: DefaultS3StallTimeout})
-	defer closeConns()
+	client := newS3Client(sess, s3Settings{httpClient: defaultHTTPClient()})
 	_, err := client.ListBuckets(ctx, &s3.ListBucketsInput{MaxBuckets: aws.Int32(1)})
 	return err
 }

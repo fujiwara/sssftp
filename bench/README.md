@@ -128,6 +128,8 @@ of the requests varied.
 Its first find in the server as it was: a connection to the storage
 service left open for a minute and a half after every SFTP connection
 ([ADR 0041](../docs/ADR/0041-close-storage-connections-with-the-sftp-connection.md)).
+The connections that the server now keeps on purpose, to use them again,
+are left out of the comparison of goroutines.
 
 A failure prints the seed. The same seed makes the workers choose the same
 operations, though not at the same moments, so a problem may need several

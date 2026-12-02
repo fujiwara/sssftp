@@ -36,3 +36,16 @@ func TestMaxRenameSizeFlag(t *testing.T) {
 		t.Error("an invalid size was accepted")
 	}
 }
+
+func TestS3MaxIdleConnsFlag(t *testing.T) {
+	o, err := parseOptions([]string{"-s3-max-idle-conns", "500"})
+	if err != nil || o.s3MaxIdle != 500 {
+		t.Errorf("s3MaxIdle = %d, %v, want 500", o.s3MaxIdle, err)
+	}
+	if o, err = parseOptions(nil); err != nil || o.s3MaxIdle != 0 {
+		t.Errorf("without the flag: %d, %v, want 0 for no limit", o.s3MaxIdle, err)
+	}
+	if _, err = parseOptions([]string{"-s3-max-idle-conns", "-1"}); err == nil {
+		t.Error("a negative number was accepted")
+	}
+}

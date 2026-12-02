@@ -3,11 +3,13 @@ package sssftp
 import (
 	"context"
 	"crypto/tls"
+	"math"
 	"net"
 	"net/http"
 	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
@@ -34,70 +36,100 @@ type s3Settings struct {
 	maxAttempts int
 	// configure changes the options last.
 	configure func(*s3.Options)
-	// conns, if set, is told of the connections the client opens, so
-	// that they can be closed when the client is done with.
-	conns *connTracker
+	// httpClient, if set, is the HTTP client of the S3 client: the one
+	// that all the clients of a Server share.
+	httpClient aws.HTTPClient
 }
 
-// connTracker knows the connections an S3 client has open, to close them
-// when the client is no longer used. The HTTP transport of a client keeps
-// connections for the next request, and nothing else would close those of
-// a client that makes no more requests until the transport's idle timeout
-// has passed, a minute and a half later.
-type connTracker struct {
-	mu     sync.Mutex
-	conns  map[*trackedConn]struct{}
-	closed bool
+// newSharedHTTPClient returns the HTTP client that the S3 clients of all
+// connections use together, so that a connection to the storage service is
+// used again by the next request, whichever SFTP connection makes it.
+//
+// It speaks HTTP/1.1 only, whatever the stall timeout: one request has one
+// connection. With HTTP/2 the requests of all users would share one
+// connection to a host, and the loss of that one would end them all.
+//
+// It keeps as many idle connections to a host as maxIdle says, and all of
+// them if that is zero: there are never more than were in use at once, and
+// each is closed after it has been idle for the SDK's default of a minute
+// and a half. A limit below what is in use at once would have connections
+// closed and opened again all the time. Nor is there a limit on the
+// connections to a host in use: one would make requests wait.
+//
+// configure, if not nil, changes the transport first, from the defaults of
+// the SDK: what is said above is set after it, and the stall timeout wraps
+// the dialer it leaves.
+//
+// The client is frozen: the SDK copies a client it can build on when an
+// S3 client is made with another defaults mode than the legacy one, and
+// each copy would have connections of its own.
+func newSharedHTTPClient(stallTimeout time.Duration, maxIdle int, configure func(*http.Transport)) aws.HTTPClient {
+	return awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		if configure != nil {
+			configure(tr)
+		}
+		// HTTP/1.1 by every way a transport can be told otherwise.
+		tr.ForceAttemptHTTP2 = false
+		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetHTTP1(true)
+		if cfg := tr.TLSClientConfig; cfg != nil && len(cfg.NextProtos) > 0 {
+			// A server that is offered h2 here would choose it, and
+			// then be spoken to in HTTP/1.1.
+			cfg = cfg.Clone()
+			cfg.NextProtos = []string{"http/1.1"}
+			tr.TLSClientConfig = cfg
+		}
+		tr.MaxIdleConns = 0
+		tr.MaxIdleConnsPerHost = math.MaxInt32
+		if maxIdle > 0 {
+			tr.MaxIdleConnsPerHost = maxIdle
+		}
+		tr.MaxConnsPerHost = 0
+		if stallTimeout <= 0 {
+			return
+		}
+		// Every connection the transport makes, by whichever of its
+		// dialers: one for TLS, if set, is used in place of the plain
+		// one, and a connection it made would have no stall timeout.
+		stalling := func(conn net.Conn, err error) (net.Conn, error) {
+			if err != nil {
+				return nil, err
+			}
+			return &stallConn{Conn: conn, timeout: stallTimeout}, nil
+		}
+		dial := tr.DialContext
+		//lint:ignore SA1019 a transport may still have the deprecated dialer set
+		if plain := tr.Dial; dial == nil && plain != nil {
+			// the dialer the transport would use, were DialContext not
+			// set here
+			dial = func(_ context.Context, network, addr string) (net.Conn, error) { return plain(network, addr) }
+		}
+		if dial == nil {
+			dial = (&net.Dialer{}).DialContext
+		}
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return stalling(dial(ctx, network, addr))
+		}
+		if dialTLS := tr.DialTLSContext; dialTLS != nil {
+			tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return stalling(dialTLS(ctx, network, addr))
+			}
+		}
+		//lint:ignore SA1019 a transport may still have the deprecated dialer set
+		if dialTLS := tr.DialTLS; dialTLS != nil {
+			tr.DialTLS = func(network, addr string) (net.Conn, error) {
+				return stalling(dialTLS(network, addr))
+			}
+		}
+	}).Freeze()
 }
 
-// track returns conn as a connection the tracker knows of. After closeAll
-// it closes conn and fails: the client is not to be used any more.
-func (t *connTracker) track(conn net.Conn) (net.Conn, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed {
-		conn.Close()
-		return nil, net.ErrClosed
-	}
-	if t.conns == nil {
-		t.conns = make(map[*trackedConn]struct{})
-	}
-	tc := &trackedConn{Conn: conn, tracker: t}
-	t.conns[tc] = struct{}{}
-	return tc, nil
-}
-
-// isClosed reports whether closeAll has been called.
-func (t *connTracker) isClosed() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.closed
-}
-
-// closeAll closes the connections that are open, and every one that is
-// opened later.
-func (t *connTracker) closeAll() {
-	t.mu.Lock()
-	conns := t.conns
-	t.conns, t.closed = nil, true
-	t.mu.Unlock()
-	for tc := range conns {
-		tc.Conn.Close()
-	}
-}
-
-// trackedConn is a connection its tracker knows of until it is closed.
-type trackedConn struct {
-	net.Conn
-	tracker *connTracker
-}
-
-func (c *trackedConn) Close() error {
-	c.tracker.mu.Lock()
-	delete(c.tracker.conns, c)
-	c.tracker.mu.Unlock()
-	return c.Conn.Close()
-}
+// defaultHTTPClient is the HTTP client of the S3 clients that are made
+// without a Server: those that verify an access key.
+var defaultHTTPClient = sync.OnceValue(func() aws.HTTPClient {
+	return newSharedHTTPClient(DefaultS3StallTimeout, 0, nil)
+})
 
 // apply sets up opts for the settings, before the embedding program's own
 // function.
@@ -105,39 +137,8 @@ func (st s3Settings) apply(opts *s3.Options) {
 	if st.maxAttempts > 0 {
 		opts.RetryMaxAttempts = st.maxAttempts
 	}
-	if st.stallTimeout > 0 || st.conns != nil {
-		opts.HTTPClient = awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
-			if st.stallTimeout > 0 {
-				// One request per connection at a time. With HTTP/2
-				// several requests share a connection, and the bytes of
-				// one would hide the stall of another.
-				tr.ForceAttemptHTTP2 = false
-				tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
-			}
-			dial := tr.DialContext
-			if dial == nil {
-				dial = (&net.Dialer{}).DialContext
-			}
-			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				// Not even a connection that is closed at once: the
-				// client is done with. track looks again, for a client
-				// that is done with while this one is being opened.
-				if st.conns != nil && st.conns.isClosed() {
-					return nil, net.ErrClosed
-				}
-				conn, err := dial(ctx, network, addr)
-				if err != nil {
-					return nil, err
-				}
-				if st.stallTimeout > 0 {
-					conn = &stallConn{Conn: conn, timeout: st.stallTimeout}
-				}
-				if st.conns != nil {
-					return st.conns.track(conn)
-				}
-				return conn, nil
-			}
-		})
+	if st.httpClient != nil {
+		opts.HTTPClient = st.httpClient
 	}
 	if st.configure != nil {
 		st.configure(opts)

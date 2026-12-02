@@ -1,6 +1,6 @@
 # 0041: Connections to the storage service are closed with the SFTP connection
 
-- Status: Accepted
+- Status: Superseded by 0042: the connections are shared by all SFTP connections, and no longer closed with one
 - Date: 2026-12-02
 
 ## Context
