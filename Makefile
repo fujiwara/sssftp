@@ -24,8 +24,10 @@ sssftp: go.* *.go cmd/sssftp/*.go
 clean:
 	rm -rf sssftp dist/ tmp/
 
+# -count=1: a result from the cache would not run the scenarios that are
+# made at random anew.
 test:
-	go test -race ./...
+	go test -race -count=1 ./...
 
 # Each fuzz test for FUZZTIME, making new inputs. A failing input is kept
 # under testdata/fuzz and then runs with the other tests.

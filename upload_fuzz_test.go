@@ -81,9 +81,12 @@ func (a *strictUploadAPI) violate(format string, args ...any) {
 }
 
 // enter is called at the start of every call. It lets other goroutines
-// run, and returns the function to call at the end.
-func (a *strictUploadAPI) enter() (leave func()) {
+// run, and returns the function to call at the end, and how many other
+// calls were in flight when this one began: taken before the delay, during
+// which they can end.
+func (a *strictUploadAPI) enter() (leave func(), others int) {
 	a.mu.Lock()
+	others = a.inFlight
 	a.inFlight++
 	a.calls++
 	a.mu.Unlock()
@@ -100,11 +103,12 @@ func (a *strictUploadAPI) enter() (leave func()) {
 		a.mu.Lock()
 		a.inFlight--
 		a.mu.Unlock()
-	}
+	}, others
 }
 
 func (a *strictUploadAPI) PutObject(ctx context.Context, in *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
-	defer a.enter()()
+	leave, _ := a.enter()
+	defer leave()
 	b, err := io.ReadAll(in.Body)
 	if err != nil {
 		return nil, err
@@ -128,7 +132,8 @@ func (a *strictUploadAPI) PutObject(ctx context.Context, in *s3.PutObjectInput, 
 }
 
 func (a *strictUploadAPI) CreateMultipartUpload(ctx context.Context, _ *s3.CreateMultipartUploadInput, _ ...func(*s3.Options)) (*s3.CreateMultipartUploadOutput, error) {
-	defer a.enter()()
+	leave, _ := a.enter()
+	defer leave()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -167,7 +172,8 @@ func (a *strictUploadAPI) upload(call string, id *string) *strictUpload {
 }
 
 func (a *strictUploadAPI) UploadPart(ctx context.Context, in *s3.UploadPartInput, _ ...func(*s3.Options)) (*s3.UploadPartOutput, error) {
-	defer a.enter()()
+	leave, _ := a.enter()
+	defer leave()
 	b, err := io.ReadAll(in.Body)
 	if err != nil {
 		return nil, err
@@ -193,7 +199,8 @@ func (a *strictUploadAPI) UploadPart(ctx context.Context, in *s3.UploadPartInput
 }
 
 func (a *strictUploadAPI) CompleteMultipartUpload(ctx context.Context, in *s3.CompleteMultipartUploadInput, _ ...func(*s3.Options)) (*s3.CompleteMultipartUploadOutput, error) {
-	defer a.enter()()
+	leave, others := a.enter()
+	defer leave()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -203,8 +210,8 @@ func (a *strictUploadAPI) CompleteMultipartUpload(ctx context.Context, in *s3.Co
 	if up == nil {
 		return nil, errors.New("NoSuchUpload")
 	}
-	if a.inFlight > 1 {
-		a.violate("the upload was completed with %d other calls in flight", a.inFlight-1)
+	if others > 0 {
+		a.violate("the upload was completed with %d other calls in flight", others)
 	}
 	var obj []byte
 	for i, p := range in.MultipartUpload.Parts {
@@ -235,7 +242,8 @@ func (a *strictUploadAPI) CompleteMultipartUpload(ctx context.Context, in *s3.Co
 }
 
 func (a *strictUploadAPI) AbortMultipartUpload(ctx context.Context, in *s3.AbortMultipartUploadInput, _ ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error) {
-	defer a.enter()()
+	leave, others := a.enter()
+	defer leave()
 	if err := ctx.Err(); err != nil {
 		a.mu.Lock()
 		a.violate("the abort was made with a context that is done: %v", err)
@@ -256,8 +264,8 @@ func (a *strictUploadAPI) AbortMultipartUpload(ctx context.Context, in *s3.Abort
 	if up.abortTried > 1 {
 		a.violate("the upload was aborted %d times", up.abortTried)
 	}
-	if a.inFlight > 1 {
-		a.violate("the upload was aborted with %d other calls in flight", a.inFlight-1)
+	if others > 0 {
+		a.violate("the upload was aborted with %d other calls in flight", others)
 	}
 	if a.failAbort {
 		return nil, errors.New("injected failure of AbortMultipartUpload")
