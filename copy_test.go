@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/pkg/sftp"
 )
 
 // copyAPI is a storage service that holds one object of a size and records
@@ -79,7 +82,7 @@ func TestCopyLarge(t *testing.T) {
 	t.Run("parts", func(t *testing.T) {
 		// 6 GiB and one byte: 24 parts of 256 MiB and one of a byte
 		api := &copyAPI{size: 6*gib + 1}
-		h := &handler{client: api}
+		h := &handler{client: api, maxRenameSize: 10 * gib}
 		if err := h.copyLarge(t.Context(), src, dst); err != nil {
 			t.Fatal(err)
 		}
@@ -118,7 +121,7 @@ func TestCopyLarge(t *testing.T) {
 
 	t.Run("more than 10,000 parts of the usual size", func(t *testing.T) {
 		api := &copyAPI{size: 4 << 40} // 4 TiB
-		h := &handler{client: api}
+		h := &handler{client: api, maxRenameSize: 5 << 40}
 		if err := h.copyLarge(t.Context(), src, dst); err != nil {
 			t.Fatal(err)
 		}
@@ -136,7 +139,7 @@ func TestCopyLarge(t *testing.T) {
 
 	t.Run("a part fails", func(t *testing.T) {
 		api := &copyAPI{size: 6 * gib, failAt: 7}
-		h := &handler{client: api}
+		h := &handler{client: api, maxRenameSize: 10 * gib}
 		err := h.copyLarge(t.Context(), src, dst)
 		if err == nil || err.Error() != "the copy of a part failed" {
 			t.Errorf("the copy ended with %v, want the error of the part", err)
@@ -153,7 +156,7 @@ func TestCopyLarge(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		api := &copyAPI{size: 6 * gib}
-		h := &handler{client: api}
+		h := &handler{client: api, maxRenameSize: 10 * gib}
 		if err := h.copyLarge(ctx, src, dst); !errors.Is(err, context.Canceled) {
 			t.Errorf("the copy ended with %v, want the cancellation", err)
 		}
@@ -161,6 +164,49 @@ func TestCopyLarge(t *testing.T) {
 			t.Errorf("completed: %v, aborted: %v, want an abort and no completion", api.done != nil, api.aborted)
 		}
 	})
+}
+
+// The object that is copied is checked against the limit, not only the one
+// the rename saw before: it can have been replaced by a larger one.
+func TestCopyLargeChecksTheLimit(t *testing.T) {
+	const gib = 1 << 30
+	api := &copyAPI{size: 100 * gib}
+	h := &handler{client: api, maxRenameSize: 10 * gib}
+	err := h.copyLarge(t.Context(), location{Bucket: "b", Key: "src"}, location{Bucket: "b", Key: "dst"})
+	if !errors.Is(err, sftp.ErrSSHFxOpUnsupported) || !strings.Contains(err.Error(), "10 GiB") {
+		t.Errorf("the copy ended with %v, want unsupported, naming the limit", err)
+	}
+	if api.created != nil {
+		t.Error("a multipart upload was created for an object above the limit")
+	}
+}
+
+// A copy runs with a context that ends with the connection, whatever the
+// context of the request does.
+func TestUntilConnEnds(t *testing.T) {
+	connCtx, endConn := context.WithCancel(t.Context())
+	h := &handler{connGone: connCtx}
+	ctx, stop := h.untilConnEnds(t.Context())
+	defer stop()
+	if ctx.Err() != nil {
+		t.Fatal("the context is done while the connection lives")
+	}
+	endConn()
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("the context is not done after the connection ended")
+	}
+
+	// and with the context of the request
+	reqCtx, endReq := context.WithCancel(t.Context())
+	h = &handler{connGone: t.Context()}
+	ctx, stop = h.untilConnEnds(reqCtx)
+	defer stop()
+	endReq()
+	if ctx.Err() == nil {
+		t.Error("the context is not done after the request's was canceled")
+	}
 }
 
 func TestSizeString(t *testing.T) {

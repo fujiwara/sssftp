@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -2708,6 +2709,82 @@ func TestRenameLargerThanOneCopyCountsAsOpenFile(t *testing.T) {
 	held.Close()
 	if err := c.Rename(env.path("big.bin"), env.path("big2.bin")); err != nil {
 		t.Errorf("a copy in parts after the open file was closed: %v", err)
+	}
+}
+
+// holdPartCopies is an HTTP transport that keeps the copy of a part from
+// reaching the storage service until its request is given up.
+type holdPartCopies struct {
+	arrived  chan struct{} // closed when the first copy of a part arrives
+	givenUp  chan struct{} // closed when one has been given up
+	arriving sync.Once
+	giving   sync.Once
+}
+
+func (h *holdPartCopies) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("x-amz-copy-source") == "" || !req.URL.Query().Has("partNumber") {
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	h.arriving.Do(func() { close(h.arrived) })
+	<-req.Context().Done()
+	h.giving.Do(func() { close(h.givenUp) })
+	return nil, req.Context().Err()
+}
+
+// A copy in parts ends when its connection does: the destination is not
+// written, the source stays, and the multipart upload is aborted.
+func TestRenameLargerThanOneCopyEndsWithTheConnection(t *testing.T) {
+	const part = 5 * 1024 * 1024
+	t.Cleanup(sssftp.SetCopySizes(part, part))
+	hold := &holdPartCopies{arrived: make(chan struct{}), givenUp: make(chan struct{})}
+	env := setup(t, func(srv *sssftp.Server) {
+		srv.MaxRenameSize = 3 * part
+		srv.ConfigureS3 = func(o *s3.Options) { o.HTTPClient = &http.Client{Transport: hold} }
+	})
+	data := randomData(t, 2*part+1)
+	if _, err := env.s3.PutObject(t.Context(), &s3.PutObjectInput{
+		Bucket: &env.bucket, Key: aws.String("big.bin"), Body: bytes.NewReader(data),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := make(chan error, 1)
+	go func() { renamed <- c.Rename(env.path("big.bin"), env.path("big2.bin")) }()
+	select {
+	case <-hold.arrived:
+	case err := <-renamed:
+		t.Fatalf("the rename ended before a part was copied: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("no part was copied")
+	}
+
+	conn.Close()
+	select {
+	case <-hold.givenUp:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the copy went on after the connection had ended")
+	}
+	eventually(t, "abort of the multipart upload", func() error {
+		uploads, err := env.s3.ListMultipartUploads(t.Context(), &s3.ListMultipartUploadsInput{Bucket: &env.bucket})
+		if err != nil {
+			return err
+		}
+		if len(uploads.Uploads) != 0 {
+			return fmt.Errorf("%d multipart uploads are in progress", len(uploads.Uploads))
+		}
+		return nil
+	})
+	if !env.objectExists(t, "big.bin") || env.objectExists(t, "big2.bin") {
+		t.Error("the rename that was cut off changed something")
 	}
 }
 

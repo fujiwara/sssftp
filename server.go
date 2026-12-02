@@ -658,9 +658,15 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	emit(&Event{Type: EventLogin, ClientVersion: string(conn.ClientVersion()), Method: loginMethod})
 	defer emit(&Event{Type: EventLogout})
 
+	// connGoneCtx is done when the connection has ended, which ctx is not
+	// until the sessions have ended too, and when ctx is done, as by a
+	// Shutdown that has stopped waiting.
+	connGoneCtx, connGone := context.WithCancel(ctx)
+	defer connGone()
 	st := s.s3Settings()
 	h := &handler{
 		ctx:           ctx,
+		connGone:      connGoneCtx,
 		client:        withQuickTimeout(newS3Client(sess, st), st.timeout),
 		resolver:      pathStyleResolver{},
 		uploadCfg:     s.uploadConfig(),
@@ -747,6 +753,10 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 			s.serveSession(ctx, logger, ch, chReqs, h)
 		})
 	}
+	// The client is gone. The sessions are waited for, and they end when
+	// their requests have been served: a request that only the client
+	// had an interest in is told to stop.
+	connGone()
 }
 
 // idleTimeout is the idle timeout in effect: zero if there is none.

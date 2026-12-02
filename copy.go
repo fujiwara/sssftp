@@ -47,6 +47,11 @@ func (h *handler) copyLarge(ctx context.Context, src, dst location) error {
 		return err
 	}
 	size := aws.ToInt64(head.ContentLength)
+	// This is the object that is copied, on the condition of its ETag.
+	// It can be another one than the rename looked at a moment ago.
+	if limit := h.renameLimit(); size > limit {
+		return unsupported("renaming a file larger than " + sizeString(limit))
+	}
 	partSize := max(copyPartSize, (size+maxParts-1)/maxParts)
 	if partSize > maxPartSize {
 		return fmt.Errorf("an object of %d bytes cannot be copied in %d parts", size, maxParts)

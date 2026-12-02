@@ -37,6 +37,10 @@ type handler struct {
 	act *activity
 	// home is the directory relative paths start at.
 	home string
+	// connGone, if set, is done when the connection has ended, or has
+	// been told to by a Shutdown that stopped waiting. ctx is done only
+	// after the sessions of the connection have ended as well.
+	connGone context.Context
 	// conn, if set, is told which files and directories are open, for
 	// Shutdown.
 	conn *connState
@@ -465,6 +469,14 @@ func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool)
 		return err
 	}
 	if srcInfo.Size() > maxCopySize {
+		// The copy ends with the connection. The context of a request
+		// does not: pkg/sftp cancels it when the session has ended, and
+		// the session ends when its requests have been served. A copy
+		// that can take hours would go on after the client is gone, or
+		// after Shutdown has given up waiting, and then replace the
+		// destination and delete the source.
+		ctx, stop := h.untilConnEnds(ctx)
+		defer stop()
 		// A copy in parts takes as long as the file is large. It counts
 		// as an open file while it runs: Shutdown then waits for it as
 		// for a transfer, a connection that is draining does not start
@@ -488,6 +500,20 @@ func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool)
 	// Not atomic: if this delete fails, both objects exist.
 	_, err = h.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &src.Bucket, Key: &src.Key})
 	return sftpError(err)
+}
+
+// untilConnEnds returns a context that is done when ctx is, and when the
+// connection ends. The function it returns releases it.
+func (h *handler) untilConnEnds(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	if h.connGone == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(h.connGone, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // renameLimit is the size of the largest file that can be renamed.
