@@ -1,0 +1,46 @@
+# Changelog
+
+## [v0.1.0](https://github.com/fujiwara/sssftp/commits/v0.1.0) - 2026-12-02
+
+- Test against s3rp as a second backend by @fujiwara in https://github.com/fujiwara/sssftp/pull/5
+- Rate limit authentication attempts by @fujiwara in https://github.com/fujiwara/sssftp/pull/21
+- Limit connections and close idle ones by @fujiwara in https://github.com/fujiwara/sssftp/pull/22
+- Add graceful shutdown by @fujiwara in https://github.com/fujiwara/sssftp/pull/23
+- Add the PROXY protocol to the reference server by @fujiwara in https://github.com/fujiwara/sssftp/pull/24
+- Add an observer interface, and metrics and traces with OpenTelemetry by @fujiwara in https://github.com/fujiwara/sssftp/pull/25
+- Review the SSH server configuration by @fujiwara in https://github.com/fujiwara/sssftp/pull/26
+- Requests around the close of an upload: an sshfs scenario, and no rename of open files by @fujiwara in https://github.com/fujiwara/sssftp/pull/27
+- Warn when the home directory of a login is not there by @fujiwara in https://github.com/fujiwara/sssftp/pull/28
+- Let the embedding program decide the size of each part by @fujiwara in https://github.com/fujiwara/sssftp/pull/30
+- Document how to turn off uploads to a temporary name by @fujiwara in https://github.com/fujiwara/sssftp/pull/31
+- Add timeouts and a retry setting for calls to S3 by @fujiwara in https://github.com/fujiwara/sssftp/pull/32
+- Client run: scenarios for resuming an upload by @fujiwara in https://github.com/fujiwara/sssftp/pull/33
+- Bump the pins of the client run with a weekly pull request by @fujiwara in https://github.com/fujiwara/sssftp/pull/34
+- Add a load test, and keep one read buffer per download by @fujiwara in https://github.com/fujiwara/sssftp/pull/35
+- Limit the open files of a connection and the uploads of the server by @fujiwara in https://github.com/fujiwara/sssftp/pull/38
+- Add limits per tenant by @fujiwara in https://github.com/fujiwara/sssftp/pull/40
+- Let the buffer of the first part of an upload grow by @fujiwara in https://github.com/fujiwara/sssftp/pull/42
+- Close idle connections after 30 minutes by default by @fujiwara in https://github.com/fujiwara/sssftp/pull/44
+- Compare with AWS Transfer Family by @fujiwara in https://github.com/fujiwara/sssftp/pull/45
+- Bump jdx/mise-action from 5.2.9 to 5.3.0 by @dependabot[bot] in https://github.com/fujiwara/sssftp/pull/37
+- Bump actions/setup-go from 7.0.0 to 7.1.0 by @dependabot[bot] in https://github.com/fujiwara/sssftp/pull/2
+- Bump Songmu/tagpr from 1.21.0 to 1.22.0 by @dependabot[bot] in https://github.com/fujiwara/sssftp/pull/3
+- Bump goreleaser/goreleaser-action from 7.2.3 to 7.3.0 by @dependabot[bot] in https://github.com/fujiwara/sssftp/pull/4
+- Add a guide to writing a production server, and bring the README up to date by @fujiwara in https://github.com/fujiwara/sssftp/pull/46
+- Emit events for what failed by @fujiwara in https://github.com/fujiwara/sssftp/pull/48
+- Keep the read window in a ring, and count the streams of a read by @fujiwara in https://github.com/fujiwara/sssftp/pull/50
+- Document that rclone must keep its chunk size at 32k by @fujiwara in https://github.com/fujiwara/sssftp/pull/52
+- Let the load test run against SFTPGo by @fujiwara in https://github.com/fujiwara/sssftp/pull/54
+- Start the read window at 2 MiB, and make it 4 MiB when a request misses by @fujiwara in https://github.com/fujiwara/sssftp/pull/57
+- Document the transfers next to SFTPGo by @fujiwara in https://github.com/fujiwara/sssftp/pull/59
+- Add a limit on connections per client address by @fujiwara in https://github.com/fujiwara/sssftp/pull/60
+- Check AWS Transfer Family on a real server, and record what it does by @fujiwara in https://github.com/fujiwara/sssftp/pull/62
+- Rename files above 5 GiB, up to a size the deployment sets by @fujiwara in https://github.com/fujiwara/sssftp/pull/63
+- Test the uploader with scenarios made from data by @fujiwara in https://github.com/fujiwara/sssftp/pull/69
+- Test the reader with scenarios made from data by @fujiwara in https://github.com/fujiwara/sssftp/pull/70
+- Test the copy in parts with scenarios made from data by @fujiwara in https://github.com/fujiwara/sssftp/pull/71
+- Test the shutdown and the idle timeout in virtual time by @fujiwara in https://github.com/fujiwara/sssftp/pull/72
+- Add a chaos run against a real server by @fujiwara in https://github.com/fujiwara/sssftp/pull/73
+- Close the connections to the storage service with the SFTP connection by @fujiwara in https://github.com/fujiwara/sssftp/pull/76
+- Share one HTTP client to the storage service between all SFTP connections by @fujiwara in https://github.com/fujiwara/sssftp/pull/77
+- Update the comparison with SFTPGo, and make running it a rule by @fujiwara in https://github.com/fujiwara/sssftp/pull/79
