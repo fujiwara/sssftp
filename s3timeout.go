@@ -99,6 +99,12 @@ func newSharedHTTPClient(stallTimeout time.Duration, maxIdle int, configure func
 			return &stallConn{Conn: conn, timeout: stallTimeout}, nil
 		}
 		dial := tr.DialContext
+		//lint:ignore SA1019 a transport may still have the deprecated dialer set
+		if plain := tr.Dial; dial == nil && plain != nil {
+			// the dialer the transport would use, were DialContext not
+			// set here
+			dial = func(_ context.Context, network, addr string) (net.Conn, error) { return plain(network, addr) }
+		}
 		if dial == nil {
 			dial = (&net.Dialer{}).DialContext
 		}

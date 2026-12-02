@@ -515,3 +515,29 @@ func testSharedHTTPClientSpeaksHTTP1(t *testing.T, stall time.Duration, name str
 		}
 	}
 }
+
+// A dialer the embedding program gives the transport is the one that is
+// used, with the stall timeout around it, whichever field it is set in.
+func TestSharedHTTPClientKeepsTheDialer(t *testing.T) {
+	for _, field := range []string{"DialContext", "Dial"} {
+		storage := newCountingS3(t, false)
+		var dialed atomic.Int32
+		srv := &Server{ConfigureS3Transport: func(tr *http.Transport) {
+			dial := func(network, addr string) (net.Conn, error) {
+				dialed.Add(1)
+				return net.Dial(network, addr)
+			}
+			tr.DialContext = nil
+			switch field {
+			case "DialContext":
+				tr.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) { return dial(network, addr) }
+			case "Dial":
+				tr.Dial = dial
+			}
+		}}
+		listBuckets(t, newS3Client(storage.session("key"), srv.s3Settings()))
+		if dialed.Load() != 1 {
+			t.Errorf("%s: the dialer of the embedding program was used %d times, want once", field, dialed.Load())
+		}
+	}
+}
