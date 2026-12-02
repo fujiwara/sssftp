@@ -43,14 +43,17 @@ type drainScenario struct {
 
 func newDrainScenario(c *chooser) *drainScenario {
 	s := &drainScenario{}
-	for i := range 4 + c.n(40) {
-		// Gaps around the two delays that matter, 100 ms and 1 s. Every
-		// event is also a few microseconds later than a whole
-		// millisecond, by another amount for each, so that none comes at
-		// the very instant a timer set by another fires: that has no
-		// order to assert.
+	for range 4 + c.n(40) {
+		// Gaps around the two delays that matter, 100 ms and 1 s, some of
+		// them exactly those: an event at the instant a timer fires
+		// comes after it, since the test lets the timer run first.
 		gap := time.Duration(c.n(40))*7*time.Millisecond + time.Duration(1+c.n(5))*time.Millisecond/2
-		gap += time.Duration(i+1) * time.Microsecond
+		switch c.n(10) {
+		case 0:
+			gap = lingerDelay
+		case 1:
+			gap = lingerLimit
+		}
 		s.events = append(s.events, drainEvent{after: gap, kind: c.n(evKinds)})
 	}
 	return s
@@ -89,8 +92,10 @@ func (s *drainScenario) run(t *testing.T) {
 			time.Sleep(ev.after)
 			synctest.Wait()
 			now := time.Since(start)
-			// The connection may have been closed while the test slept.
-			gone := wantAt >= 0 && now > wantAt
+			// The connection may have been closed while the test slept,
+			// or just now: a timer that is due at this instant has run,
+			// since the bubble was waited for.
+			gone := wantAt >= 0 && now >= wantAt
 			switch ev.kind {
 			case evLogin:
 				ok := c.setLoggedIn()
@@ -167,7 +172,7 @@ func (s *drainScenario) run(t *testing.T) {
 			t.Errorf("the connection was closed after %v, and nothing asked for it", cancelAt)
 		case wantAt >= 0 && n == 0:
 			t.Errorf("the connection was not closed, want it closed after %v", wantAt)
-		case wantAt >= 0 && cancelAt != wantAt && loggedInAtDrain(s.events):
+		case wantAt >= 0 && cancelAt != wantAt:
 			t.Errorf("the connection was closed after %v, want %v", cancelAt, wantAt)
 		}
 		// The files that are still open are closed now. That closes a
@@ -190,22 +195,6 @@ func (s *drainScenario) run(t *testing.T) {
 			t.Errorf("closing the files that were left closed the connection %d more times", n-before)
 		}
 	})
-}
-
-// loggedInAtDrain reports whether the connection has logged in before it
-// is first drained. If not, the drain closes it at once, and a login and
-// further drains after that can close it again: when it was closed first
-// is all that is compared then.
-func loggedInAtDrain(events []drainEvent) bool {
-	for _, ev := range events {
-		switch ev.kind {
-		case evLogin:
-			return true
-		case evDrain:
-			return false
-		}
-	}
-	return true
 }
 
 // FuzzConnDrain plays opens, closes, writes, a login and drains on a
