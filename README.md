@@ -23,7 +23,7 @@ It is a Go library for building an SFTP server whose files are objects in S3 buc
 - Resume and append of uploads are not supported. A file is always uploaded whole, over one connection
 - An uploaded file appears when the client closes it. An upload whose connection is lost stores nothing. A client that closes a file it gave up on stores what it had sent: the gateway cannot tell that close from a complete one
 - The largest file that can be uploaded is about 78 GiB (10,000 parts of 8 MiB) by default. A program that embeds the library can raise it with larger parts (`Server.PartSize`), at the cost of memory
-- Directories cannot be renamed. Files larger than 5 GiB cannot be renamed
+- Directories cannot be renamed. Files larger than 5 GiB cannot be renamed unless the deployment allows it (`-max-rename-size`), and then the rename takes time in proportion to the size
 - A connection may have 32 files and directories open at once by default
 - Rename is a copy followed by a delete, and is not atomic
 - Permissions, ownership, and times cannot be set. Requests to set them succeed and do nothing
@@ -63,6 +63,7 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | `-max-connections-per-user` | `0` | Connections one user may have at once. `0` means no limit |
 | `-max-connections-per-address` | `0` | Connections one client address may have at once, those that have not logged in included. An IPv6 /64 counts as one address. `0` means no limit |
 | `-max-open-files` | `32` | Files and directories one connection may have open at once. `0` means no limit |
+| `-max-rename-size` | `5GiB` | Largest file that can be renamed, in bytes or with a unit (`MiB`, `GiB`, `TiB`). Files above 5 GiB are copied in parts on the storage service, and the client waits that long |
 | `-max-uploads` | `0` | Uploads in progress at once on the whole server. `0` means no limit |
 | `-idle-timeout` | `10m` | Close a connection with no SFTP request for this long. `0` disables |
 | `-s3-timeout` | `30s` | Bound of each call to S3 that carries no object data (head, list, delete). `0` means no bound |

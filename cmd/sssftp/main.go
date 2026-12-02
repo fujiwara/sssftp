@@ -11,9 +11,12 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/fujiwara/sssftp"
@@ -44,6 +47,7 @@ type options struct {
 	maxUserConns   int
 	maxAddrConns   int
 	maxOpenFiles   int
+	maxRenameSize  int64
 	maxUploads     int
 	idleTimeout    time.Duration
 	shutdownWait   time.Duration
@@ -76,6 +80,10 @@ func parseOptions(args []string) (*options, error) {
 	fl.IntVar(&o.maxAddrConns, "max-connections-per-address", 0, "connections one client address may have at once, an IPv6 /64 counting as one address; 0 means no limit")
 	fl.IntVar(&o.maxOpenFiles, "max-open-files", sssftp.DefaultMaxOpenFiles, "files and directories one connection may have open at once; 0 means no limit")
 	fl.IntVar(&o.maxUploads, "max-uploads", 0, "uploads in progress at once on the whole server; 0 means no limit")
+	fl.Func("max-rename-size", "largest file that can be renamed, as a number of bytes or with a unit, such as 100GiB. Files above 5GiB are copied in parts, which takes time in proportion to their size (default 5GiB)", func(v string) (err error) {
+		o.maxRenameSize, err = parseSize(v)
+		return err
+	})
 	fl.DurationVar(&o.idleTimeout, "idle-timeout", 10*time.Minute, "close a connection with no SFTP request for this long; 0 disables")
 	fl.DurationVar(&o.s3Timeout, "s3-timeout", sssftp.DefaultS3Timeout, "bound of each call to S3 that carries no object data (head, list, delete); 0 means no bound")
 	fl.DurationVar(&o.s3Stall, "s3-stall-timeout", sssftp.DefaultS3StallTimeout, "fail a call to S3 when no byte moves on its connection for this long; 0 means no check")
@@ -164,6 +172,7 @@ func run(ctx context.Context, args []string) error {
 		MaxConnections:           o.maxConns,
 		MaxConnectionsPerUser:    o.maxUserConns,
 		MaxConnectionsPerAddress: o.maxAddrConns,
+		MaxRenameSize:            o.maxRenameSize,
 		MaxOpenFiles:             o.maxOpenFiles,
 		MaxUploads:               o.maxUploads,
 		IdleTimeout:              o.idleTimeout,
@@ -299,4 +308,21 @@ func loadHostKey(path string, logger *slog.Logger) (ssh.Signer, error) {
 		logger.Info("created a host key", "path", path)
 	}
 	return ssh.NewSignerFromKey(priv)
+}
+
+// parseSize parses a size: a positive number of bytes, or one with the
+// unit MiB, GiB or TiB.
+func parseSize(v string) (int64, error) {
+	unit := int64(1)
+	for suffix, size := range map[string]int64{"MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40} {
+		if rest, ok := strings.CutSuffix(v, suffix); ok {
+			v, unit = rest, size
+			break
+		}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	if err != nil || n <= 0 || n > math.MaxInt64/unit {
+		return 0, errors.New("must be a positive number of bytes, or one with the unit MiB, GiB or TiB")
+	}
+	return n * unit, nil
 }

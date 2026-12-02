@@ -21,22 +21,26 @@ import (
 	"github.com/pkg/sftp"
 )
 
-// maxCopySize is the largest object a single CopyObject can copy.
-const maxCopySize = 5 * 1024 * 1024 * 1024
-
 // handler serves the SFTP requests of one connection against S3.
 type handler struct {
 	ctx       context.Context
 	client    s3API
 	resolver  pathResolver
 	uploadCfg uploadConfig
-	emit      func(ev *Event)
-	logger    *slog.Logger
+	// maxRenameSize is the size of the largest file that can be renamed,
+	// or zero for DefaultMaxRenameSize.
+	maxRenameSize int64
+	emit          func(ev *Event)
+	logger        *slog.Logger
 	// act, if set, is told when a request is being served, for the idle
 	// timeout.
 	act *activity
 	// home is the directory relative paths start at.
 	home string
+	// connGone, if set, is done when the connection has ended, or has
+	// been told to by a Shutdown that stopped waiting. ctx is done only
+	// after the sessions of the connection have ended as well.
+	connGone context.Context
 	// conn, if set, is told which files and directories are open, for
 	// Shutdown.
 	conn *connState
@@ -384,7 +388,7 @@ func (h *handler) Filecmd(req *sftp.Request) error {
 		// set them after an upload, so the request is accepted and ignored.
 		name, do = OpSetstat, func(context.Context) error { return nil }
 	case "Rename":
-		name, do = OpRename, func(ctx context.Context) error { return h.rename(ctx, req, false) }
+		return h.renameObserved(req, false)
 	case "Remove":
 		name, do = OpRemove, func(ctx context.Context) error { return h.remove(ctx, req) }
 	case "Mkdir":
@@ -418,13 +422,27 @@ func (h *handler) StatVFS(req *sftp.Request) (*sftp.StatVFS, error) {
 func (h *handler) PosixRename(req *sftp.Request) error {
 	h.logRequest(req)
 	defer h.act.begin()()
+	return h.renameObserved(req, true)
+}
+
+// renameObserved renames and tells the observer of it.
+func (h *handler) renameObserved(req *sftp.Request, overwrite bool) error {
 	ctx, end := h.observe(req.Context(), OpRename, req.Filepath, req.Target)
-	err := h.rename(ctx, req, true)
+	var release func()
+	err := h.rename(ctx, req, overwrite, &release)
 	end(err, 0)
+	if release != nil {
+		// Last, after the event and the outcome have been reported: this
+		// may close the connection of a server shutting down.
+		release()
+	}
 	return err
 }
 
-func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool) (err error) {
+// rename renames a file. If it counts as an open file of the connection
+// while it runs, it sets release to what the caller has to call when
+// everything about the rename is done.
+func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool, release *func()) (err error) {
 	src, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return err
@@ -450,8 +468,8 @@ func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool)
 	if srcInfo.IsDir() {
 		return unsupported("renaming a directory")
 	}
-	if srcInfo.Size() > maxCopySize {
-		return unsupported("renaming a file larger than 5 GiB")
+	if limit := h.renameLimit(); srcInfo.Size() > limit {
+		return unsupported("renaming a file larger than " + sizeString(limit))
 	}
 	if src == dst {
 		return nil
@@ -464,17 +482,75 @@ func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool)
 	case err != nil && err != sftp.ErrSSHFxNoSuchFile:
 		return err
 	}
-	_, err = h.client.CopyObject(ctx, &s3.CopyObjectInput{
-		Bucket:     &dst.Bucket,
-		Key:        &dst.Key,
-		CopySource: new(copySource(src)),
-	})
+	if srcInfo.Size() > maxCopySize {
+		// The copy ends with the connection. The context of a request
+		// does not: pkg/sftp cancels it when the session has ended, and
+		// the session ends when its requests have been served. A copy
+		// that can take hours would go on after the client is gone, or
+		// after Shutdown has given up waiting, and then replace the
+		// destination and delete the source.
+		// That holds for the delete of the source as well.
+		var stop func()
+		ctx, stop = h.untilConnEnds(ctx)
+		defer stop()
+		// A copy in parts takes as long as the file is large. It counts
+		// as an open file while it runs: Shutdown then waits for it as
+		// for a transfer, a connection that is draining does not start
+		// one, and the limits on open files bound how many run at once.
+		done, openErr := h.conn.fileOpened()
+		if openErr != nil {
+			return h.refused(req, openErr, slog.LevelWarn)
+		}
+		*release = done
+		err = h.copyLarge(ctx, src, dst)
+	} else {
+		_, err = h.client.CopyObject(ctx, &s3.CopyObjectInput{
+			Bucket:     &dst.Bucket,
+			Key:        &dst.Key,
+			CopySource: new(copySource(src)),
+		})
+	}
 	if err != nil {
 		return sftpError(err)
 	}
 	// Not atomic: if this delete fails, both objects exist.
 	_, err = h.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &src.Bucket, Key: &src.Key})
 	return sftpError(err)
+}
+
+// untilConnEnds returns a context that is done when ctx is, and when the
+// connection ends. The function it returns releases it.
+func (h *handler) untilConnEnds(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	if h.connGone == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(h.connGone, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// renameLimit is the size of the largest file that can be renamed.
+func (h *handler) renameLimit() int64 {
+	if h.maxRenameSize > 0 {
+		return h.maxRenameSize
+	}
+	return DefaultMaxRenameSize
+}
+
+// sizeString is a size in the largest binary unit it is a whole number of.
+func sizeString(n int64) string {
+	for _, u := range []struct {
+		size int64
+		name string
+	}{{1 << 40, "TiB"}, {1 << 30, "GiB"}, {1 << 20, "MiB"}} {
+		if n >= u.size && n%u.size == 0 {
+			return fmt.Sprintf("%d %s", n/u.size, u.name)
+		}
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 // copySource returns loc in the form CopyObject expects: the bucket and key

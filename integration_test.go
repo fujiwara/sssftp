@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -2604,6 +2605,187 @@ func TestRename(t *testing.T) {
 		wantStatus(t, "rename of a missing file", c.Rename(env.path("missing"), env.path("x")), os.ErrNotExist)
 		wantStatus(t, "posix rename onto a directory", c.PosixRename(env.path("file.txt"), env.path("rdir")), sftp.ErrSSHFxFailure)
 	})
+}
+
+// A file larger than one copy takes is renamed by copying it in parts, up
+// to the size the server allows.
+func TestRenameLargerThanOneCopy(t *testing.T) {
+	// 5 MiB is the smallest part the storage service takes.
+	const part = 5 * 1024 * 1024
+	t.Cleanup(sssftp.SetCopySizes(part, part))
+	env := setup(t, func(srv *sssftp.Server) { srv.MaxRenameSize = 3 * part })
+	c := env.client(t)
+
+	t.Run("within the limit", func(t *testing.T) {
+		// two parts and a bit, with what an object can carry besides data
+		data := randomData(t, 2*part+12345)
+		_, err := env.s3.PutObject(t.Context(), &s3.PutObjectInput{
+			Bucket:      &env.bucket,
+			Key:         aws.String("big src+1.bin"),
+			Body:        bytes.NewReader(data),
+			ContentType: aws.String("application/x-test"),
+			Metadata:    map[string]string{"origin": "test"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Rename(env.path("big src+1.bin"), env.path("moved/big.bin")); err != nil {
+			t.Fatal(err)
+		}
+		if env.objectExists(t, "big src+1.bin") {
+			t.Error("source still exists after rename")
+		}
+		if got := getFile(t, c, env.path("moved/big.bin")); !bytes.Equal(got, data) {
+			t.Errorf("the renamed file has %d bytes that differ from the %d written", len(got), len(data))
+		}
+		head, err := env.s3.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: &env.bucket, Key: aws.String("moved/big.bin")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if aws.ToString(head.ContentType) != "application/x-test" || head.Metadata["origin"] != "test" {
+			t.Errorf("content type %q and metadata %v were not carried over", aws.ToString(head.ContentType), head.Metadata)
+		}
+		uploads, err := env.s3.ListMultipartUploads(t.Context(), &s3.ListMultipartUploadsInput{Bucket: &env.bucket})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(uploads.Uploads) != 0 {
+			t.Errorf("%d multipart uploads are left in progress", len(uploads.Uploads))
+		}
+	})
+
+	t.Run("replacing a file", func(t *testing.T) {
+		data := randomData(t, part+1)
+		putFile(t, c, env.path("big2.bin"), data)
+		putFile(t, c, env.path("old.bin"), []byte("old"))
+		wantStatus(t, "rename onto an existing file", c.Rename(env.path("big2.bin"), env.path("old.bin")), sftp.ErrSSHFxFailure)
+		if err := c.PosixRename(env.path("big2.bin"), env.path("old.bin")); err != nil {
+			t.Fatalf("posix rename: %v", err)
+		}
+		if got := getFile(t, c, env.path("old.bin")); !bytes.Equal(got, data) {
+			t.Error("the file was not replaced by the renamed one")
+		}
+	})
+
+	t.Run("above the limit", func(t *testing.T) {
+		data := randomData(t, 3*part+1)
+		putFile(t, c, env.path("huge.bin"), data)
+		err := c.Rename(env.path("huge.bin"), env.path("huge2.bin"))
+		wantStatus(t, "rename of a file above the limit", err, sftp.ErrSSHFxOpUnsupported)
+		if err == nil || !strings.Contains(err.Error(), "15 MiB") {
+			t.Errorf("the error does not name the limit: %v", err)
+		}
+		if !env.objectExists(t, "huge.bin") || env.objectExists(t, "huge2.bin") {
+			t.Error("a refused rename changed something")
+		}
+	})
+}
+
+// A copy in parts counts as an open file of its connection: that is what
+// makes Shutdown wait for it, and what bounds how many run at once.
+func TestRenameLargerThanOneCopyCountsAsOpenFile(t *testing.T) {
+	const part = 5 * 1024 * 1024
+	t.Cleanup(sssftp.SetCopySizes(part, part))
+	env := setup(t, func(srv *sssftp.Server) {
+		srv.MaxRenameSize = 3 * part
+		srv.MaxOpenFiles = 1
+	})
+	c := env.client(t)
+	putFile(t, c, env.path("big.bin"), randomData(t, part+1))
+	putFile(t, c, env.path("small.bin"), []byte("small"))
+
+	held, err := c.Open(env.path("small.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Rename(env.path("big.bin"), env.path("big2.bin"))
+	if err == nil || !strings.Contains(err.Error(), "too many open files") {
+		t.Errorf("a copy in parts on a connection with all its files open: %v, want too many open files", err)
+	}
+	// A rename that is one copy is not counted.
+	if err := c.Rename(env.path("small.bin"), env.path("small2.bin")); err != nil {
+		t.Errorf("rename of a small file with all files open: %v", err)
+	}
+	held.Close()
+	if err := c.Rename(env.path("big.bin"), env.path("big2.bin")); err != nil {
+		t.Errorf("a copy in parts after the open file was closed: %v", err)
+	}
+}
+
+// holdPartCopies is an HTTP transport that keeps the copy of a part from
+// reaching the storage service until its request is given up.
+type holdPartCopies struct {
+	arrived  chan struct{} // closed when the first copy of a part arrives
+	givenUp  chan struct{} // closed when one has been given up
+	arriving sync.Once
+	giving   sync.Once
+}
+
+func (h *holdPartCopies) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("x-amz-copy-source") == "" || !req.URL.Query().Has("partNumber") {
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	h.arriving.Do(func() { close(h.arrived) })
+	<-req.Context().Done()
+	h.giving.Do(func() { close(h.givenUp) })
+	return nil, req.Context().Err()
+}
+
+// A copy in parts ends when its connection does: the destination is not
+// written, the source stays, and the multipart upload is aborted.
+func TestRenameLargerThanOneCopyEndsWithTheConnection(t *testing.T) {
+	const part = 5 * 1024 * 1024
+	t.Cleanup(sssftp.SetCopySizes(part, part))
+	hold := &holdPartCopies{arrived: make(chan struct{}), givenUp: make(chan struct{})}
+	env := setup(t, func(srv *sssftp.Server) {
+		srv.MaxRenameSize = 3 * part
+		srv.ConfigureS3 = func(o *s3.Options) { o.HTTPClient = &http.Client{Transport: hold} }
+	})
+	data := randomData(t, 2*part+1)
+	if _, err := env.s3.PutObject(t.Context(), &s3.PutObjectInput{
+		Bucket: &env.bucket, Key: aws.String("big.bin"), Body: bytes.NewReader(data),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := make(chan error, 1)
+	go func() { renamed <- c.Rename(env.path("big.bin"), env.path("big2.bin")) }()
+	select {
+	case <-hold.arrived:
+	case err := <-renamed:
+		t.Fatalf("the rename ended before a part was copied: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("no part was copied")
+	}
+
+	conn.Close()
+	select {
+	case <-hold.givenUp:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the copy went on after the connection had ended")
+	}
+	eventually(t, "abort of the multipart upload", func() error {
+		uploads, err := env.s3.ListMultipartUploads(t.Context(), &s3.ListMultipartUploadsInput{Bucket: &env.bucket})
+		if err != nil {
+			return err
+		}
+		if len(uploads.Uploads) != 0 {
+			return fmt.Errorf("%d multipart uploads are in progress", len(uploads.Uploads))
+		}
+		return nil
+	})
+	if !env.objectExists(t, "big.bin") || env.objectExists(t, "big2.bin") {
+		t.Error("the rename that was cut off changed something")
+	}
 }
 
 func TestInterruptedUpload(t *testing.T) {

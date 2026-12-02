@@ -43,8 +43,10 @@ followed by a delete:
 - every such upload is stored twice for a moment and costs a copy,
 - the copy takes time in proportion to the size of the file, after the
   upload itself, and
-- a file larger than 5 GiB cannot be renamed at all, so its upload fails
-  at the very end.
+- a file larger than 5 GiB cannot be renamed at all unless the deployment
+  allows that size, so its upload fails at the very end, and where it is
+  allowed, the copy of such a file takes minutes or more, during which
+  the client waits.
 
 The temporary name buys less here than on a filesystem. Its main purpose
 is that nobody sees a half-written file, and the gateway already stores a
@@ -59,7 +61,8 @@ what was received. Under a temporary name that is a leftover to delete.
 Under the final name it replaces the previous file with an incomplete
 one, even if the client then removes it. Where an existing file must
 never be lost to a failed upload, keep the temporary name for files up to
-5 GiB, or upload under a name of your own and rename.
+5 GiB (or up to what the deployment allows to be renamed), or upload
+under a name of your own and rename.
 
 Turn it off:
 
@@ -200,7 +203,8 @@ does.
 
 - **Uploading to a temporary name.** rclone uploads every file to a
   temporary name and renames it, and WinSCP does so for a large file
-  (`<name>.filepart`). That works, at the cost of a copy, up to 5 GiB.
+  (`<name>.filepart`). That works, at the cost of a copy, up to 5 GiB,
+  or up to the size the deployment allows to be renamed.
   It is better turned off
   ([above](#winscp-and-rclone-turn-off-uploads-to-a-temporary-name)).
 - **Setting times and permissions after an upload.** OpenSSH, lftp, rclone
@@ -225,6 +229,6 @@ These are limits of the gateway, not of a client. See the
 - Resuming or appending to an upload
   ([above](#resuming-an-upload)).
 - Renaming a file larger than 5 GiB, which is also what an upload to a
-  temporary name ends with.
+  temporary name ends with, unless the deployment allows a larger size.
 - Renaming a directory.
 - Symbolic links.

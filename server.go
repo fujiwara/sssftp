@@ -162,6 +162,18 @@ type Server struct {
 	// is used.
 	ReorderBufferSize int
 
+	// MaxRenameSize is the size in bytes of the largest file that can be
+	// renamed. If zero, DefaultMaxRenameSize is used: 5 GiB, which is
+	// what the storage service copies in one call.
+	//
+	// A rename is a copy on the storage service followed by a delete. A
+	// file larger than 5 GiB is copied in parts, which takes time in
+	// proportion to its size, at a speed that is the storage service's:
+	// the client waits for the answer that long. So how large a file may
+	// be is for the deployment to say. While such a copy runs it counts
+	// as an open file of its connection.
+	MaxRenameSize int64
+
 	limits   connLimits
 	shutdown shutdownState
 }
@@ -646,16 +658,23 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	emit(&Event{Type: EventLogin, ClientVersion: string(conn.ClientVersion()), Method: loginMethod})
 	defer emit(&Event{Type: EventLogout})
 
+	// connGoneCtx is done when the connection has ended, which ctx is not
+	// until the sessions have ended too, and when ctx is done, as by a
+	// Shutdown that has stopped waiting.
+	connGoneCtx, connGone := context.WithCancel(ctx)
+	defer connGone()
 	st := s.s3Settings()
 	h := &handler{
-		ctx:       ctx,
-		client:    withQuickTimeout(newS3Client(sess, st), st.timeout),
-		resolver:  pathStyleResolver{},
-		uploadCfg: s.uploadConfig(),
-		emit:      emit,
-		logger:    logger.With("user", user),
-		home:      cleanPath(sess.HomeDirectory),
-		conn:      state,
+		ctx:           ctx,
+		connGone:      connGoneCtx,
+		client:        withQuickTimeout(newS3Client(sess, st), st.timeout),
+		resolver:      pathStyleResolver{},
+		uploadCfg:     s.uploadConfig(),
+		maxRenameSize: s.MaxRenameSize,
+		emit:          emit,
+		logger:        logger.With("user", user),
+		home:          cleanPath(sess.HomeDirectory),
+		conn:          state,
 		acquireUpload: func() (release func(), err error) {
 			if !s.limits.acquireUpload(s.MaxUploads) {
 				return nil, errTooManyUploads
@@ -734,6 +753,10 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 			s.serveSession(ctx, logger, ch, chReqs, h)
 		})
 	}
+	// The client is gone. The sessions are waited for, and they end when
+	// their requests have been served: a request that only the client
+	// had an interest in is told to stop.
+	connGone()
 }
 
 // idleTimeout is the idle timeout in effect: zero if there is none.

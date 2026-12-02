@@ -55,7 +55,8 @@ S3 has no directories. sssftp presents them as follows.
 - Not atomic. If the delete fails after the copy, both objects exist.
 - Plain SFTP rename fails when the destination exists. `posix-rename@openssh.com` overwrites it. See [ADR 0012](../ADR/0012-rename-onto-existing-file.md).
 - The source and destination can be in different buckets.
-- Objects larger than 5 GiB cannot be copied with a single CopyObject. Renaming them returns an error. The clients that run into this are the ones that upload to a temporary name and rename, and they can be told not to ([clients.md](../clients.md#winscp-and-rclone-turn-off-uploads-to-a-temporary-name)).
+- Up to 5 GiB the copy is one CopyObject. A larger object cannot be copied that way. By default renaming one returns an error; a deployment can allow it up to a size it chooses (`Server.MaxRenameSize`). The object is then copied as a multipart upload whose parts the storage service copies, 256 MiB each and four at a time, on the condition that the object is not replaced meanwhile, and with its content type and metadata. No data passes through the gateway, but the request is answered only when the copy is complete, which takes time in proportion to the size. While it runs it counts as an open file of the connection, so that `Shutdown` waits for it, and it is aborted when the connection ends. See [ADR 0039](../ADR/0039-rename-above-5-gib-up-to-a-limit.md).
+- The clients that rename large files are the ones that upload to a temporary name, and they can be told not to ([clients.md](../clients.md#winscp-and-rclone-turn-off-uploads-to-a-temporary-name)).
 - Directory rename would have to copy and delete every object under the prefix, with time proportional to the object count and a half-moved result on failure. It is rejected instead.
 
 ### Setstat
