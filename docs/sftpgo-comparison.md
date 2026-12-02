@@ -29,11 +29,12 @@ there. It does not say that SFTPGo is slow.
 ## The run
 
 2026-12-02, on the machine of the load test (16 cores, 15 GiB of memory):
-sssftp at commit `0de88b4` and SFTPGo 2.7.6, each in front of versitygw
-1.11.0, with `bench/run.sh` and `SERVER=sftpgo bench/run.sh`
-([bench/README.md](../bench/README.md)). The same load program, user name,
-password and SSH algorithms for both. Each case three times, the two
-servers in turn; the tables have the medians.
+sssftp at commit `7e56354` and SFTPGo 2.7.6, each in front of versitygw
+1.11.0, with `bench/compare.sh` ([bench/README.md](../bench/README.md)).
+The same load program, user name, password and SSH algorithms for both.
+Each case three times, the two servers in turn; the tables have the
+medians. The run is repeated after every change that may affect
+performance, and this page updated with it.
 
 SFTPGo ran in portable mode with one user on the bucket of the load,
 bound to the loopback interface, without its limit of 20 connections from
@@ -44,36 +45,36 @@ One file per connection:
 
 | Transfers | Connections | File size | Server | Throughput | Peak memory | Per connection | Processor time | Temporary files |
 |---|---|---|---|---|---|---|---|---|
-| upload | 1 | 1024 MiB | sssftp | 151 MiB/s | 71 MiB | 54.0 MiB | 12.9 s | |
-| | | | SFTPGo | 147 MiB/s | 88 MiB | 46.0 MiB | 14.4 s | 1024 MiB |
-| upload | 10 | 128 MiB | sssftp | 533 MiB/s | 386 MiB | 36.9 MiB | 10.9 s | |
-| | | | SFTPGo | 467 MiB/s | 408 MiB | 36.7 MiB | 14.4 s | 1280 MiB |
-| upload | 50 | 32 MiB | sssftp | 528 MiB/s | 1341 MiB | 26.5 MiB | 15.2 s | |
-| | | | SFTPGo | 473 MiB/s | 1345 MiB | 26.1 MiB | 19.3 s | 1112 MiB |
-| upload | 100 | 16 MiB | sssftp | 507 MiB/s | 2000 MiB | 19.8 MiB | 16.7 s | |
-| | | | SFTPGo | 469 MiB/s | 2027 MiB | 19.9 MiB | 19.9 s | 933 MiB |
-| download | 1 | 1024 MiB | sssftp | 187 MiB/s | 31 MiB | 14.0 MiB | 10.0 s | |
-| | | | SFTPGo | 170 MiB/s | 57 MiB | 16.0 MiB | 15.7 s | 1024 MiB |
-| download | 10 | 128 MiB | sssftp | 916 MiB/s | 93 MiB | 7.6 MiB | 7.7 s | |
-| | | | SFTPGo | 563 MiB/s | 134 MiB | 9.3 MiB | 14.5 s | 1273 MiB |
-| download | 50 | 32 MiB | sssftp | 904 MiB/s | 293 MiB | 5.5 MiB | 10.7 s | |
-| | | | SFTPGo | 591 MiB/s | 307 MiB | 5.3 MiB | 18.0 s | 1595 MiB |
-| download | 100 | 16 MiB | sssftp | 871 MiB/s | 598 MiB | 5.8 MiB | 11.0 s | |
-| | | | SFTPGo | 597 MiB/s | 311 MiB | 2.7 MiB | 17.8 s | 1350 MiB |
+| upload | 1 | 1024 MiB | sssftp | 152 MiB/s | 74 MiB | 57.0 MiB | 12.8 s | |
+| | | | SFTPGo | 149 MiB/s | 88 MiB | 47.0 MiB | 14.4 s | 1024 MiB |
+| download | 1 | 1024 MiB | sssftp | 186 MiB/s | 30 MiB | 13.0 MiB | 9.9 s | |
+| | | | SFTPGo | 172 MiB/s | 56 MiB | 16.0 MiB | 15.8 s | 1015 MiB |
+| upload | 10 | 128 MiB | sssftp | 531 MiB/s | 385 MiB | 36.8 MiB | 10.8 s | |
+| | | | SFTPGo | 476 MiB/s | 413 MiB | 37.3 MiB | 14.0 s | 1280 MiB |
+| download | 10 | 128 MiB | sssftp | 895 MiB/s | 92 MiB | 7.5 MiB | 7.8 s | |
+| | | | SFTPGo | 574 MiB/s | 134 MiB | 9.4 MiB | 14.3 s | 1276 MiB |
+| upload | 50 | 32 MiB | sssftp | 529 MiB/s | 1383 MiB | 27.3 MiB | 15.5 s | |
+| | | | SFTPGo | 476 MiB/s | 1352 MiB | 26.2 MiB | 19.2 s | 1114 MiB |
+| download | 50 | 32 MiB | sssftp | 911 MiB/s | 328 MiB | 6.2 MiB | 10.7 s | |
+| | | | SFTPGo | 603 MiB/s | 281 MiB | 4.8 MiB | 17.7 s | 1597 MiB |
+| upload | 100 | 16 MiB | sssftp | 521 MiB/s | 1876 MiB | 18.6 MiB | 16.6 s | |
+| | | | SFTPGo | 476 MiB/s | 1979 MiB | 19.4 MiB | 19.7 s | 874 MiB |
+| download | 100 | 16 MiB | sssftp | 871 MiB/s | 537 MiB | 5.2 MiB | 11.1 s | |
+| | | | SFTPGo | 599 MiB/s | 334 MiB | 2.9 MiB | 17.4 s | 1202 MiB |
 
 Small files, 50 connections each transferring its files one after
 another:
 
 | Transfers | Files of each | File size | Server | Files per second | Peak memory | Per connection | Processor time |
 |---|---|---|---|---|---|---|---|
-| upload | 200 | 64 KiB | sssftp | 1194 | 59 MiB | 0.8 MiB | 22.4 s |
-| | | | SFTPGo | 703 | 488 MiB | 8.9 MiB | 75.6 s |
-| download | 200 | 64 KiB | sssftp | 2337 | 61 MiB | 0.9 MiB | 26.4 s |
-| | | | SFTPGo | 2115 | 137 MiB | 1.9 MiB | 33.4 s |
-| upload | 40 | 1024 KiB | sssftp | 502 | 179 MiB | 3.2 MiB | 22.3 s |
-| | | | SFTPGo | 386 | 525 MiB | 9.7 MiB | 35.9 s |
-| download | 40 | 1024 KiB | sssftp | 583 | 147 MiB | 2.6 MiB | 21.8 s |
-| | | | SFTPGo | 525 | 138 MiB | 1.9 MiB | 26.8 s |
+| upload | 200 | 64 KiB | sssftp | 1194 | 60 MiB | 0.9 MiB | 22.6 s |
+| | | | SFTPGo | 715 | 498 MiB | 9.2 MiB | 75.0 s |
+| download | 200 | 64 KiB | sssftp | 2369 | 60 MiB | 0.9 MiB | 26.1 s |
+| | | | SFTPGo | 2127 | 135 MiB | 1.9 MiB | 33.8 s |
+| upload | 40 | 1024 KiB | sssftp | 502 | 199 MiB | 3.6 MiB | 22.5 s |
+| | | | SFTPGo | 396 | 529 MiB | 9.8 MiB | 35.5 s |
+| download | 40 | 1024 KiB | sssftp | 578 | 157 MiB | 2.8 MiB | 21.8 s |
+| | | | SFTPGo | 540 | 137 MiB | 1.9 MiB | 26.1 s |
 
 Peak memory is the peak resident set size of the server process, started
 anew for each row, and per connection is that less the memory of the
@@ -97,18 +98,30 @@ correction.
 costs sssftp a buffer of its own size, since the buffer of the first part
 grows with what is written
 ([ADR 0032](ADR/0032-first-part-buffer-grows.md)). Before that change
-sssftp took 676 MiB in this case, more than SFTPGo's 488 MiB here.
+sssftp took 676 MiB in this case, more than SFTPGo's 498 MiB here.
 
 **Downloads were where sssftp held more than it needed, and partly still
 does.** The first run of this comparison had sssftp at 9 MiB per download
 against SFTPGo's 3 to 6 MiB. That led to the read window that starts at
 2 MiB ([ADR 0037](ADR/0037-read-window-starts-small.md)), which is in the
-table above: now level with SFTPGo up to fifty downloads, and still about
-twice its memory with a hundred. What is left is the window itself, which
-sssftp keeps in memory and SFTPGo keeps in its temporary file.
+table above: now near SFTPGo up to fifty downloads, and still about one
+and a half times its memory with a hundred. What is left is the window
+itself, which sssftp keeps in memory and SFTPGo keeps in its temporary
+file.
 
 **Processor time is not where to look.** sssftp used less of it in every
 case, so there is no sign of a hot spot that the other server avoids.
+
+**Later changes left these figures where they were.** The run of commit
+`0de88b4`, the first with the smaller read window, and this one differ by
+no more than one run differs from the next. In between came the copy in
+parts for renames, which no case here uses, and the HTTP client to the
+storage service that all connections share
+([ADR 0042](ADR/0042-one-http-client-for-all-connections.md)). That one is
+for logins against a storage service with TLS, and its measurement is in
+[load-test.md](load-test.md#logins-against-a-storage-service-with-tls):
+here every connection stays for its transfer, and versitygw closes its
+connections itself, so there is nothing to share.
 
 ## What it does not say
 
