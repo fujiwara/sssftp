@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,11 +26,13 @@ func newTestS3(t *testing.T, st s3Settings, handler http.HandlerFunc) *s3.Client
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	return newS3Client(&Session{
+	client, closeConns := newS3Client(&Session{
 		Endpoint:     srv.URL,
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
 	}, st)
+	t.Cleanup(closeConns)
+	return client
 }
 
 // A quick call to an S3 that does not answer ends at the timeout.
@@ -204,7 +207,7 @@ func TestStallTimeoutWithConcurrentRequestsOverTLS(t *testing.T) {
 	})
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
-	client := newS3Client(&Session{
+	client, closeConns := newS3Client(&Session{
 		Endpoint:     srv.URL,
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
@@ -214,6 +217,7 @@ func TestStallTimeoutWithConcurrentRequestsOverTLS(t *testing.T) {
 			tr.TLSClientConfig = &tls.Config{RootCAs: roots}
 		})
 	}})
+	t.Cleanup(closeConns)
 	get := func(key string) (int, error) {
 		out, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: new("bucket"), Key: &key})
 		if err != nil {
@@ -301,5 +305,76 @@ func TestS3SettingsConfigureComesLast(t *testing.T) {
 	}}.apply(&opts)
 	if opts.HTTPClient != own {
 		t.Error("the HTTP client the function set was replaced")
+	}
+}
+
+// The connections a client has to the storage service are closed when the
+// client is done with, and not left to the idle timeout of its transport.
+func TestS3ClientClosesItsConnections(t *testing.T) {
+	var open atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		io.WriteString(w, `<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>`)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			open.Add(-1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	sess := &Session{
+		Endpoint:     srv.URL,
+		UsePathStyle: true,
+		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
+	}
+	settled := func(want int32) bool {
+		for range 200 {
+			if open.Load() == want {
+				return true
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return false
+	}
+
+	for _, st := range []s3Settings{{}, {stallTimeout: time.Minute}} {
+		client, closeConns := newS3Client(sess, st)
+		// Several calls at once, so that the client has several
+		// connections, and keeps them for the next call.
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				if _, err := client.ListBuckets(t.Context(), &s3.ListBucketsInput{}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if !settled(open.Load()) || open.Load() == 0 {
+			t.Fatalf("stall timeout %v: the client keeps %d connections after its calls, want some", st.stallTimeout, open.Load())
+		}
+		closeConns()
+		if !settled(0) {
+			t.Errorf("stall timeout %v: %d connections are open after the client was done with", st.stallTimeout, open.Load())
+		}
+		// A client that is done with opens no more.
+		if _, err := client.ListBuckets(t.Context(), &s3.ListBucketsInput{}); err == nil {
+			t.Errorf("stall timeout %v: a call was made on a client that was done with", st.stallTimeout)
+		}
+		if !settled(0) {
+			t.Errorf("stall timeout %v: %d connections are open after a call on a client that was done with", st.stallTimeout, open.Load())
+		}
+	}
+
+	// A check of credentials leaves none either.
+	if err := VerifyByListBuckets(t.Context(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if !settled(0) {
+		t.Errorf("%d connections are open after the credentials were verified", open.Load())
 	}
 }
