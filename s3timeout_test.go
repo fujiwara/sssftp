@@ -178,6 +178,14 @@ func TestStallTimeout(t *testing.T) {
 // connection between requests, a stalled request is still noticed while
 // another one keeps moving.
 func TestStallTimeoutWithConcurrentRequestsOverTLS(t *testing.T) {
+	for _, dialer := range []string{"the transport's", "DialTLSContext", "DialTLS"} {
+		t.Run(dialer, func(t *testing.T) { testStallTimeoutOverTLS(t, dialer) })
+	}
+}
+
+// testStallTimeoutOverTLS has two downloads at once, of which one stalls,
+// over connections made by the given TLS dialer of the transport.
+func testStallTimeoutOverTLS(t *testing.T, dialer string) {
 	release := make(chan struct{})
 	var protocols sync.Map
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +222,24 @@ func TestStallTimeoutWithConcurrentRequestsOverTLS(t *testing.T) {
 		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
 	}, s3Settings{maxAttempts: 1, httpClient: newSharedHTTPClient(400*time.Millisecond, 0, func(tr *http.Transport) {
 		// trust the test server
-		tr.TLSClientConfig = &tls.Config{RootCAs: roots}
+		cfg := &tls.Config{RootCAs: roots}
+		tr.TLSClientConfig = cfg
+		// A TLS dialer of the embedding program is used in place of
+		// the plain one, and has to get the stall timeout as well.
+		dialTLS := func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, _ := net.SplitHostPort(addr)
+			c := cfg.Clone()
+			c.ServerName = host
+			return (&tls.Dialer{Config: c}).DialContext(ctx, network, addr)
+		}
+		switch dialer {
+		case "DialTLSContext":
+			tr.DialTLSContext = dialTLS
+		case "DialTLS":
+			tr.DialTLS = func(network, addr string) (net.Conn, error) {
+				return dialTLS(context.Background(), network, addr)
+			}
+		}
 	})})
 	get := func(key string) (int, error) {
 		out, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: new("bucket"), Key: &key})
@@ -447,7 +472,26 @@ func TestS3MaxIdleConns(t *testing.T) {
 // also when there is no stall timeout to need it: with HTTP/2 all users
 // would share one connection.
 func TestSharedHTTPClientSpeaksHTTP1(t *testing.T) {
+	// the ways a transport can be asked for HTTP/2
+	asks := map[string]func(tr *http.Transport){
+		"ForceAttemptHTTP2": func(tr *http.Transport) { tr.ForceAttemptHTTP2 = true },
+		"Protocols": func(tr *http.Transport) {
+			tr.Protocols = new(http.Protocols)
+			tr.Protocols.SetHTTP1(true)
+			tr.Protocols.SetHTTP2(true)
+		},
+		// offered to the server, which then chooses it
+		"NextProtos": func(tr *http.Transport) { tr.TLSClientConfig.NextProtos = []string{"h2", "http/1.1"} },
+	}
 	for _, stall := range []time.Duration{-1, time.Minute} {
+		for name, ask := range asks {
+			testSharedHTTPClientSpeaksHTTP1(t, stall, name, ask)
+		}
+	}
+}
+
+func testSharedHTTPClientSpeaksHTTP1(t *testing.T, stall time.Duration, name string, ask func(*http.Transport)) {
+	{
 		storage := newCountingS3(t, true)
 		roots := x509.NewCertPool()
 		roots.AddCert(storage.Certificate())
@@ -455,7 +499,7 @@ func TestSharedHTTPClientSpeaksHTTP1(t *testing.T) {
 			// trust the test server, and ask for HTTP/2, which the
 			// Server is to refuse all the same
 			tr.TLSClientConfig = &tls.Config{RootCAs: roots}
-			tr.ForceAttemptHTTP2 = true
+			ask(tr)
 		}}
 		client := newS3Client(storage.session("key"), srv.s3Settings())
 		var wg sync.WaitGroup
@@ -464,10 +508,10 @@ func TestSharedHTTPClientSpeaksHTTP1(t *testing.T) {
 		}
 		wg.Wait()
 		if got := storage.protoMajor.Load(); got != 1 {
-			t.Errorf("stall timeout %v: the request was made with HTTP/%d, want HTTP/1", stall, got)
+			t.Errorf("stall timeout %v, HTTP/2 asked for by %s: the request was made with HTTP/%d, want HTTP/1", stall, name, got)
 		}
 		if n := storage.accepted.Load(); n != 4 {
-			t.Errorf("stall timeout %v: 4 calls at once made %d connections, want one each", stall, n)
+			t.Errorf("stall timeout %v, HTTP/2 asked for by %s: 4 calls at once made %d connections, want one each", stall, name, n)
 		}
 	}
 }

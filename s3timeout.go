@@ -68,8 +68,18 @@ func newSharedHTTPClient(stallTimeout time.Duration, maxIdle int, configure func
 		if configure != nil {
 			configure(tr)
 		}
+		// HTTP/1.1 by every way a transport can be told otherwise.
 		tr.ForceAttemptHTTP2 = false
 		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetHTTP1(true)
+		if cfg := tr.TLSClientConfig; cfg != nil && len(cfg.NextProtos) > 0 {
+			// A server that is offered h2 here would choose it, and
+			// then be spoken to in HTTP/1.1.
+			cfg = cfg.Clone()
+			cfg.NextProtos = []string{"http/1.1"}
+			tr.TLSClientConfig = cfg
+		}
 		tr.MaxIdleConns = 0
 		tr.MaxIdleConnsPerHost = math.MaxInt32
 		if maxIdle > 0 {
@@ -79,16 +89,32 @@ func newSharedHTTPClient(stallTimeout time.Duration, maxIdle int, configure func
 		if stallTimeout <= 0 {
 			return
 		}
+		// Every connection the transport makes, by whichever of its
+		// dialers: one for TLS, if set, is used in place of the plain
+		// one, and a connection it made would have no stall timeout.
+		stalling := func(conn net.Conn, err error) (net.Conn, error) {
+			if err != nil {
+				return nil, err
+			}
+			return &stallConn{Conn: conn, timeout: stallTimeout}, nil
+		}
 		dial := tr.DialContext
 		if dial == nil {
 			dial = (&net.Dialer{}).DialContext
 		}
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dial(ctx, network, addr)
-			if err != nil {
-				return nil, err
+			return stalling(dial(ctx, network, addr))
+		}
+		if dialTLS := tr.DialTLSContext; dialTLS != nil {
+			tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return stalling(dialTLS(ctx, network, addr))
 			}
-			return &stallConn{Conn: conn, timeout: stallTimeout}, nil
+		}
+		//lint:ignore SA1019 a transport may still have the deprecated dialer set
+		if dialTLS := tr.DialTLS; dialTLS != nil {
+			tr.DialTLS = func(network, addr string) (net.Conn, error) {
+				return stalling(dialTLS(network, addr))
+			}
 		}
 	}).Freeze()
 }
