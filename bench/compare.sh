@@ -15,7 +15,12 @@ OUT=$(pwd)/bench/compare
 if [ -z "${TABLES_ONLY:-}" ]; then
     rm -rf "$OUT"
     mkdir -p "$OUT"
+    # the day of the run, for tables that are made of it later
+    date -u +%Y-%m-%d > "$OUT/date"
 else
+    [ -e "$OUT/sssftp.1.results.tsv" ] || { echo "no runs are kept in $OUT" >&2; exit 1; }
+    # runs kept from before the day was written down have that of their files
+    [ -e "$OUT/date" ] || date -u -r "$OUT/sssftp.1.results.tsv" +%Y-%m-%d > "$OUT/date"
     ROUNDS=0
 fi
 
@@ -70,7 +75,7 @@ medians() {
 }
 
 {
-    echo "$(date -u +%Y-%m-%d), $(ls "$OUT"/sssftp.*.results.tsv | wc -l) rounds, the two servers in turn; the medians. $(sed 's/^Server: //; s/\.$//' "$OUT/sssftp.version") and $(sed 's/^Server: //; s/\.$//' "$OUT/sftpgo.version")."
+    echo "$(cat "$OUT/date"), $(ls "$OUT"/sssftp.*.results.tsv | wc -l) rounds, the two servers in turn; the medians. $(sed 's/^Server: //; s/\.$//' "$OUT/sssftp.version") and $(sed 's/^Server: //; s/\.$//' "$OUT/sftpgo.version")."
     echo
     echo "| Transfers | Connections | File size | Server | Throughput | Peak memory | Per connection | Processor time | Temporary files |"
     echo "|---|---|---|---|---|---|---|---|---|"
