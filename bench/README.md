@@ -67,7 +67,8 @@ loopback interface and without its limit of 20 connections from an
 address, with its defaults otherwise. `GATEWAY_FLAGS` are then
 flags of `sftpgo portable`, such as `--s3-upload-part-size 8`.
 
-What to keep in mind when reading the two reports side by side:
+A run of both is in
+[docs/sftpgo-comparison.md](../docs/sftpgo-comparison.md). What to keep in mind when reading the two reports side by side:
 
 - SFTPGo passes every transfer through a temporary file in the user's
   directory, so part of what sssftp holds in memory it holds on disk, and

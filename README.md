@@ -155,6 +155,7 @@ A `Session` can name the tenant of its user and the tenant's limits on connectio
 | [docs/clients.md](docs/clients.md) | The SFTP clients that are tested, and the settings they need |
 | [docs/aws-transfer-family.md](docs/aws-transfer-family.md) | What is the same as AWS Transfer Family and what differs |
 | [docs/load-test.md](docs/load-test.md) | The result of a load test, and what memory to plan for |
+| [docs/sftpgo-comparison.md](docs/sftpgo-comparison.md) | The same transfers through SFTPGo, as a yardstick for tuning sssftp |
 | [docs/design](docs/design/README.md) | The design |
 | [docs/ADR](docs/ADR) | The decisions behind the design |
 
