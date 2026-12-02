@@ -42,6 +42,7 @@ type options struct {
 	users          string
 	maxConns       int
 	maxUserConns   int
+	maxAddrConns   int
 	maxOpenFiles   int
 	maxUploads     int
 	idleTimeout    time.Duration
@@ -72,6 +73,7 @@ func parseOptions(args []string) (*options, error) {
 	fl.StringVar(&o.users, "users", "", "path to a JSON file of users for public key authentication")
 	fl.IntVar(&o.maxConns, "max-connections", 0, "connections served at once; 0 means no limit")
 	fl.IntVar(&o.maxUserConns, "max-connections-per-user", 0, "connections one user may have at once; 0 means no limit")
+	fl.IntVar(&o.maxAddrConns, "max-connections-per-address", 0, "connections one client address may have at once, an IPv6 /64 counting as one address; 0 means no limit")
 	fl.IntVar(&o.maxOpenFiles, "max-open-files", sssftp.DefaultMaxOpenFiles, "files and directories one connection may have open at once; 0 means no limit")
 	fl.IntVar(&o.maxUploads, "max-uploads", 0, "uploads in progress at once on the whole server; 0 means no limit")
 	fl.DurationVar(&o.idleTimeout, "idle-timeout", 10*time.Minute, "close a connection with no SFTP request for this long; 0 disables")
@@ -95,8 +97,8 @@ func parseOptions(args []string) (*options, error) {
 	if o.logFormat != "text" && o.logFormat != "json" {
 		return nil, fmt.Errorf("invalid -log-format %q: must be text or json", o.logFormat)
 	}
-	if o.maxConns < 0 || o.maxUserConns < 0 || o.maxOpenFiles < 0 || o.maxUploads < 0 {
-		return nil, errors.New("invalid -max-connections, -max-connections-per-user, -max-open-files or -max-uploads: must not be negative")
+	if o.maxConns < 0 || o.maxUserConns < 0 || o.maxAddrConns < 0 || o.maxOpenFiles < 0 || o.maxUploads < 0 {
+		return nil, errors.New("invalid -max-connections, -max-connections-per-user, -max-connections-per-address, -max-open-files or -max-uploads: must not be negative")
 	}
 	trusted, err := parseTrustedNetworks(proxyTrusted)
 	if err != nil {
@@ -157,16 +159,17 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	srv := &sssftp.Server{
-		HostKeys:              []ssh.Signer{hostKey},
-		Logger:                logger,
-		MaxConnections:        o.maxConns,
-		MaxConnectionsPerUser: o.maxUserConns,
-		MaxOpenFiles:          o.maxOpenFiles,
-		MaxUploads:            o.maxUploads,
-		IdleTimeout:           o.idleTimeout,
-		S3Timeout:             orDisabled(o.s3Timeout),
-		S3StallTimeout:        orDisabled(o.s3Stall),
-		S3MaxAttempts:         o.s3Attempts,
+		HostKeys:                 []ssh.Signer{hostKey},
+		Logger:                   logger,
+		MaxConnections:           o.maxConns,
+		MaxConnectionsPerUser:    o.maxUserConns,
+		MaxConnectionsPerAddress: o.maxAddrConns,
+		MaxOpenFiles:             o.maxOpenFiles,
+		MaxUploads:               o.maxUploads,
+		IdleTimeout:              o.idleTimeout,
+		S3Timeout:                orDisabled(o.s3Timeout),
+		S3StallTimeout:           orDisabled(o.s3Stall),
+		S3MaxAttempts:            o.s3Attempts,
 	}
 	if o.legacyAlgos {
 		logger.Warn("offering SHA-1 algorithms for old clients")

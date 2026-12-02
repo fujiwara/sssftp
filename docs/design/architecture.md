@@ -66,13 +66,14 @@ err := srv.Serve(ctx, listener)
 - `Serve` takes a `net.Listener` so the embedding program controls how connections arrive.
 - `Serve` runs until its context is canceled or `Shutdown` is called. Canceling the context closes the listener and all connections at once, which aborts uploads in progress. `Shutdown` lets them finish. See [below](#shutdown).
 - `UploadConcurrency` and `ReorderBufferSize` tune memory use per upload. See [upload.md](upload.md).
-- `MaxConnections`, `MaxConnectionsPerUser`, `IdleTimeout` and `HandshakeTimeout` limit connections. See [below](#limits-on-connections).
+- `MaxConnections`, `MaxConnectionsPerAddress`, `MaxConnectionsPerUser`, `IdleTimeout` and `HandshakeTimeout` limit connections. See [below](#limits-on-connections).
 
 ## Limits on connections
 
 | Setting | Effect |
 |---|---|
 | `MaxConnections` | Connections served at once, those that have not logged in yet included. A further connection is closed as it arrives |
+| `MaxConnectionsPerAddress` | Connections from one client address at once, those that have not logged in yet included, with an IPv6 /64 counted as one address. A further connection is closed as it arrives |
 | `MaxConnectionsPerUser` | Connections of one user (`Session.User`) at once. A further login is closed right after it authenticates |
 | `MaxOpenFiles` | Files and directories one connection may have open at once, over all its sessions. 32 by default. An open past it is refused |
 | `MaxUploads` | Uploads in progress at once on the whole server. An open for writing past it is refused |

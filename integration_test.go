@@ -850,6 +850,42 @@ func TestConnectionLimits(t *testing.T) {
 		})
 	})
 
+	t.Run("per address", func(t *testing.T) {
+		env := setup(t, func(srv *sssftp.Server) { srv.MaxConnectionsPerAddress = 2 })
+		// One connection that is logged in, and one that never says a
+		// word: both count.
+		first, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Close()
+		silent, err := net.Dial("tcp", env.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer silent.Close()
+		// The server sends its SSH version once it has counted the
+		// connection, so the first byte of that says the silent one
+		// has its place.
+		silent.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := silent.Read(make([]byte, 1)); err != nil {
+			t.Fatalf("the server's version on a connection within the limit: %v", err)
+		}
+		if conn, err := env.dialSSH("alice", ssh.PublicKeys(env.userKey)); err == nil {
+			conn.Close()
+			t.Error("a connection past the limit was served")
+		}
+		// A slot is free again once a connection has ended.
+		silent.Close()
+		eventually(t, "connection after one was closed", func() error {
+			conn, err := env.dialSSH("alice", ssh.PublicKeys(env.userKey))
+			if err == nil {
+				conn.Close()
+			}
+			return err
+		})
+	})
+
 	t.Run("per user", func(t *testing.T) {
 		env := setup(t, func(srv *sssftp.Server) { srv.MaxConnectionsPerUser = 1 })
 		first := env.client(t)

@@ -84,8 +84,9 @@ Memory is decided by the transfers in progress, not by the connections. These ar
 
 1. **Set `MaxUploads`** to what the memory of the instance carries, with headroom: for an instance with 4 GiB, 40 uploads come to an estimated 2.6 GiB, which leaves room for downloads, connections, and for the estimate being off. Then run a load that looks like yours against it ([bench/](../bench/README.md)) before relying on the number.
 2. **Set `MaxConnections`**, to a number the instance can hold even if all of them log in: connections that are being authenticated count too.
-3. **Set a memory limit on the process and `GOMEMLIMIT` somewhat below it**, so that the Go runtime collects garbage before the process is killed. With many small files or short connections, also raise `GOGC` (to 400, for example): a gateway with a small heap otherwise spends a third of its processor time collecting.
-4. **Leave `MaxOpenFiles` at 32** unless your clients need more. It is what bounds the memory one connection can hold.
+3. **Set `MaxConnectionsPerAddress`** well below `MaxConnections`, so that one client cannot take every connection without logging in. Choose it for the largest group of your users behind one address, a company's NAT for example: they share it. An IPv6 /64 counts as one address.
+4. **Set a memory limit on the process and `GOMEMLIMIT` somewhat below it**, so that the Go runtime collects garbage before the process is killed. With many small files or short connections, also raise `GOGC` (to 400, for example): a gateway with a small heap otherwise spends a third of its processor time collecting.
+5. **Leave `MaxOpenFiles` at 32** unless your clients need more. It is what bounds the memory one connection can hold.
 
 Budget downloads apart from uploads: `MaxUploads` does not limit them, and there is no limit on the downloads of the whole server. A connection can have up to `MaxOpenFiles` files open for reading at up to about 10 MiB each, so what bounds downloads is the connections times that, and the limits on open files of the tenants. Where downloads are many, it is the tenants' `MaxOpenFiles` that keeps them within the instance.
 
@@ -111,10 +112,11 @@ srv := &sssftp.Server{
 	Logger:                 logger,
 	EventHook:              auditLog{logger: logger},
 
-	MaxConnections:        2000,
-	MaxConnectionsPerUser: 20,
-	MaxUploads:            40,
-	AuthLimiter:           sssftp.NewMemoryAuthLimiter(10, time.Minute),
+	MaxConnections:           2000,
+	MaxConnectionsPerAddress: 100,
+	MaxConnectionsPerUser:    20,
+	MaxUploads:               40,
+	AuthLimiter:              sssftp.NewMemoryAuthLimiter(10, time.Minute),
 }
 ```
 
@@ -124,7 +126,7 @@ srv := &sssftp.Server{
 
 ## Behind a load balancer
 
-A load balancer hides the address of the client: every connection comes from the balancer. The limit on failed logins then counts the balancer, and the audit log names it.
+A load balancer hides the address of the client: every connection comes from the balancer. The limit on failed logins and the limit on connections per address then count the balancer, and the audit log names it.
 
 Use the PROXY protocol. The library does not read it itself; `Serve` takes a `net.Listener`, and one that reads the header is enough:
 
@@ -211,6 +213,7 @@ Worth an alert: operations with the outcome `limit_exceeded` (a limit is too low
 - [ ] The `Session` names the tenant and its limits
 - [ ] One host key on all instances, its fingerprint published
 - [ ] `MaxConnections` and `MaxUploads` set from the memory of an instance
+- [ ] `MaxConnectionsPerAddress` set, below `MaxConnections`
 - [ ] A memory limit on the process, and `GOMEMLIMIT` below it
 - [ ] `AuthLimiter` set
 - [ ] PROXY protocol from the load balancer, trusted from the balancers only

@@ -1,6 +1,8 @@
 package sssftp
 
 import (
+	"net"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -51,6 +53,68 @@ func TestConnLimitsByUser(t *testing.T) {
 		}
 	}
 }
+
+func TestConnLimitsByAddr(t *testing.T) {
+	var l connLimits
+	a := netip.MustParsePrefix("192.0.2.1/32")
+	b := netip.MustParsePrefix("2001:db8:1:2::/64")
+	if !l.acquireAddr(a, 2) || !l.acquireAddr(a, 2) {
+		t.Fatal("a connection within the limit was refused")
+	}
+	if l.acquireAddr(a, 2) {
+		t.Error("a connection past the limit was allowed")
+	}
+	if !l.acquireAddr(b, 2) {
+		t.Error("a connection from another address was refused")
+	}
+	l.releaseAddr(a)
+	if !l.acquireAddr(a, 2) {
+		t.Error("a connection was refused after one was released")
+	}
+	l.releaseAddr(a)
+	l.releaseAddr(a)
+	l.releaseAddr(b)
+	if len(l.byAddr) != 0 {
+		t.Errorf("addresses with no connection are still counted: %v", l.byAddr)
+	}
+}
+
+func TestAddrCounted(t *testing.T) {
+	tcp := func(s string) net.Addr { return net.TCPAddrFromAddrPort(netip.MustParseAddrPort(s)) }
+	for _, tt := range []struct {
+		name string
+		addr net.Addr
+		want string // empty: not counted
+	}{
+		{"IPv4", tcp("192.0.2.1:1234"), "192.0.2.1/32"},
+		{"IPv4, another port", tcp("192.0.2.1:5678"), "192.0.2.1/32"},
+		{"IPv4 written as IPv6", tcp("[::ffff:192.0.2.1]:1234"), "192.0.2.1/32"},
+		{"IPv6", tcp("[2001:db8:1:2:3:4:5:6]:1234"), "2001:db8:1:2::/64"},
+		{"IPv6, another address of the /64", tcp("[2001:db8:1:2:ffff::1]:1234"), "2001:db8:1:2::/64"},
+		{"IPv6 with a zone", tcp("[fe80::1%eth0]:1234"), "fe80::/64"},
+		{"not a TCP address, but one with a port", addrString("198.51.100.7:22"), "198.51.100.7/32"},
+		{"a Unix socket", &net.UnixAddr{Name: "/run/sssftp.sock", Net: "unix"}, ""},
+		{"a pipe", addrString("pipe"), ""},
+		{"none", nil, ""},
+	} {
+		got, ok := addrCounted(tt.addr)
+		if tt.want == "" {
+			if ok {
+				t.Errorf("%s: counted as %s, want not counted", tt.name, got)
+			}
+			continue
+		}
+		if !ok || got.String() != tt.want {
+			t.Errorf("%s: counted as %v (%v), want %s", tt.name, got, ok, tt.want)
+		}
+	}
+}
+
+// addrString is an address that is nothing but its text.
+type addrString string
+
+func (a addrString) Network() string { return "test" }
+func (a addrString) String() string  { return string(a) }
 
 func TestActivity(t *testing.T) {
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)

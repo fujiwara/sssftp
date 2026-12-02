@@ -130,10 +130,11 @@ func Example_server() {
 		EventHook:              auditLog{logger: logger},
 
 		// What the instance can carry: see the guide for how to choose.
-		MaxConnections:        2000,
-		MaxConnectionsPerUser: 20,
-		MaxUploads:            40,
-		AuthLimiter:           sssftp.NewMemoryAuthLimiter(10, time.Minute),
+		MaxConnections:           2000,
+		MaxConnectionsPerAddress: 100,
+		MaxConnectionsPerUser:    20,
+		MaxUploads:               40,
+		AuthLimiter:              sssftp.NewMemoryAuthLimiter(10, time.Minute),
 	}
 
 	l, err := net.Listen("tcp", ":2222")
