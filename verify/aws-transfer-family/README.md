@@ -52,7 +52,8 @@ S3 by copying parts.
 ## What a run showed
 
 2026-12-02, in `ap-northeast-1`, with OpenSSH 10.6 and paramiko as the
-clients. The server identified itself as `AWS_SFTP_1.2`.
+clients, twice with the same outcome; the figures are those of the first
+run. The server identified itself as `AWS_SFTP_1.2`.
 
 | Check | Observed |
 |---|---|

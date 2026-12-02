@@ -54,11 +54,19 @@ FINGERPRINT=$(terraform output -raw host_key_fingerprint | tr -d "=")
 # fingerprint the API reports for it.
 echo "==> waiting for the SFTP endpoint" >&2
 for _ in $(seq 1 60); do
-    ssh-keyscan -T 5 "$HOST" 2> /dev/null > "$WORK/known_hosts" && [ -s "$WORK/known_hosts" ] && break
+    ssh-keyscan -T 5 "$HOST" 2> /dev/null > "$WORK/scanned" && [ -s "$WORK/scanned" ] && break
     sleep 5
 done
-[ -s "$WORK/known_hosts" ] || { echo "the endpoint did not answer" >&2; exit 1; }
-if ! ssh-keygen -lf "$WORK/known_hosts" | grep -qF "$FINGERPRINT"; then
+[ -s "$WORK/scanned" ] || { echo "the endpoint did not answer" >&2; exit 1; }
+# Only the key with that fingerprint is trusted, not whatever else the
+# scan was answered with.
+: > "$WORK/known_hosts"
+while IFS= read -r line; do
+    if ssh-keygen -lf - <<< "$line" 2> /dev/null | grep -qF " $FINGERPRINT "; then
+        echo "$line" >> "$WORK/known_hosts"
+    fi
+done < "$WORK/scanned"
+if [ ! -s "$WORK/known_hosts" ]; then
     echo "no host key of $HOST has the fingerprint the API reports ($FINGERPRINT)" >&2
     exit 1
 fi
@@ -66,10 +74,12 @@ SSH_OPTS=(-F /dev/null -i "$WORK/key" -o IdentitiesOnly=yes -o "UserKnownHostsFi
     -o StrictHostKeyChecking=yes -o BatchMode=yes)
 # sftp_batch COMMAND...: the commands in one session; output and status
 sftp_batch() { printf '%s\n' "$@" | sftp "${SSH_OPTS[@]}" -b - "$SFTP_USER@$HOST" 2>&1; }
+logged_in=""
 for _ in $(seq 1 30); do
-    sftp_batch "pwd" > /dev/null && break
+    sftp_batch "pwd" > /dev/null && { logged_in=1; break; }
     sleep 5
 done
+[ -n "$logged_in" ] || { echo "could not log in to $HOST over SFTP" >&2; sftp_batch "pwd" >&2; exit 1; }
 
 REPORT=$WORK/report.md
 {
@@ -81,15 +91,29 @@ REPORT=$WORK/report.md
 section() { printf '\n## %s\n\n' "$1" >> "$REPORT"; echo "==> $1" >&2; }
 note() { printf '%s\n\n' "$*" >> "$REPORT"; }
 block() { { echo '```'; cat; echo '```'; echo; } >> "$REPORT"; }
-# the size of an object, or "absent"
-object_size() { aws s3api head-object --bucket "$BUCKET" --key "$1" --query ContentLength --output text 2> /dev/null || echo absent; }
+# the size of an object, "absent" if S3 says there is none, and "unknown"
+# with the error if it could not be asked
+object_size() {
+    local out
+    if out=$(aws s3api head-object --bucket "$BUCKET" --key "$1" --query ContentLength --output text 2>&1); then
+        echo "$out"
+    elif grep -q '(404)' <<< "$out"; then
+        echo absent
+    else
+        echo "unknown ($(tr -s ' \n' ' ' <<< "$out"))"
+    fi
+}
+# setup COMMAND...: a step the checks depend on; the run ends if it fails
+setup() { "$@" || { echo "setup failed: $*" >&2; exit 1; }; }
 # paramiko SCRIPT: Python with an SFTP client `sftp` connected
 paramiko_run() {
     uv run --quiet --with paramiko python3 -c "
 import paramiko, sys, time
-k = paramiko.Ed25519Key.from_private_key_file('$WORK/key')
-t = paramiko.Transport(('$HOST', 22)); t.connect(username='$SFTP_USER', pkey=k)
-sftp = paramiko.SFTPClient.from_transport(t)
+client = paramiko.SSHClient()
+client.load_host_keys('$WORK/known_hosts')
+client.set_missing_host_key_policy(paramiko.RejectPolicy())
+client.connect('$HOST', username='$SFTP_USER', key_filename='$WORK/key', look_for_keys=False, allow_agent=False)
+sftp = client.open_sftp()
 def attempt(what, fn):
     start = time.time()
     try:
@@ -97,29 +121,29 @@ def attempt(what, fn):
     except Exception as e:
         print(f'{what}: {type(e).__name__}: {e} ({time.time() - start:.1f} s)')
 $1
-t.close()" 2>&1
+client.close()" 2>&1
 }
 
 # --- the files: 64 MiB uploaded, and larger ones made of it in S3 by
 # copying parts, so that nothing large is uploaded
 section "Setup"
-head -c $((64 * 1024 * 1024)) /dev/urandom > "$WORK/seed.bin"
-aws s3 cp --quiet "$WORK/seed.bin" "s3://$BUCKET/seed.bin"
+setup head -c $((64 * 1024 * 1024)) /dev/urandom > "$WORK/seed.bin"
+setup aws s3 cp --quiet "$WORK/seed.bin" "s3://$BUCKET/seed.bin"
 # compose KEY SOURCE COUNT: KEY made of COUNT copies of SOURCE
 compose() {
-    local key=$1 source=$2 count=$3 id parts=""
-    id=$(aws s3api create-multipart-upload --bucket "$BUCKET" --key "$key" --query UploadId --output text)
+    local key=$1 source=$2 count=$3 id etag n parts=""
+    id=$(aws s3api create-multipart-upload --bucket "$BUCKET" --key "$key" --query UploadId --output text) || return
     for n in $(seq 1 "$count"); do
         etag=$(aws s3api upload-part-copy --bucket "$BUCKET" --key "$key" --upload-id "$id" --part-number "$n" \
-            --copy-source "$BUCKET/$source" --query CopyPartResult.ETag --output text)
+            --copy-source "$BUCKET/$source" --query CopyPartResult.ETag --output text) || return
         parts="$parts{\"PartNumber\":$n,\"ETag\":$etag},"
     done
     aws s3api complete-multipart-upload --bucket "$BUCKET" --key "$key" --upload-id "$id" \
         --multipart-upload "{\"Parts\":[${parts%,}]}" > /dev/null
 }
-compose half.bin seed.bin 8  # 512 MiB
-compose under.bin half.bin 9 # 4.5 GiB: below the limit of CopyObject
-compose over.bin half.bin 11 # 5.5 GiB: above it
+setup compose half.bin seed.bin 8  # 512 MiB
+setup compose under.bin half.bin 9 # 4.5 GiB: below the limit of CopyObject
+setup compose over.bin half.bin 11 # 5.5 GiB: above it
 note "Objects made in S3: \`seed.bin\` $(object_size seed.bin) bytes, \`under.bin\` $(object_size under.bin) bytes, \`over.bin\` $(object_size over.bin) bytes. The limit of CopyObject is 5 GiB, 5368709120 bytes."
 sftp_batch "ls -l" | block
 
@@ -146,12 +170,12 @@ if [ "$(object_size over.bin)" != absent ]; then
 fi
 
 section "Rename onto an existing file"
-aws s3 cp --quiet "$WORK/key.pub" "s3://$BUCKET/a.txt"
-aws s3 cp --quiet "$WORK/known_hosts" "s3://$BUCKET/b.txt"
+setup aws s3 cp --quiet "$WORK/key.pub" "s3://$BUCKET/a.txt"
+setup aws s3 cp --quiet "$WORK/scanned" "s3://$BUCKET/b.txt"
 paramiko_run "
 attempt('SSH_FXP_RENAME a.txt -> b.txt', lambda: sftp.rename('a.txt', 'b.txt'))
 attempt('posix-rename@openssh.com a.txt -> b.txt', lambda: sftp.posix_rename('a.txt', 'b.txt'))" | block
-note "Afterwards: \`a.txt\` $(object_size a.txt), \`b.txt\` $(object_size b.txt) (\`a.txt\` was $(wc -c < "$WORK/key.pub") bytes, \`b.txt\` $(wc -c < "$WORK/known_hosts"))."
+note "Afterwards: \`a.txt\` $(object_size a.txt), \`b.txt\` $(object_size b.txt) (\`a.txt\` was $(wc -c < "$WORK/key.pub") bytes, \`b.txt\` $(wc -c < "$WORK/scanned"))."
 
 section "Changing the mode of a file (SETSTAT)"
 sftp_batch "chmod 600 seed2.bin" | block
