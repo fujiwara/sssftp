@@ -330,13 +330,20 @@ func (s *readScenario) run(t *testing.T) {
 		want := int(max(0, min(int64(req.off+req.n), size)-int64(req.off)))
 		switch {
 		case err != nil && err != io.EOF:
-			readFailed.Store(true)
 			if n != 0 {
 				t.Errorf("a read that failed with %v reported %d bytes", err, n)
 			}
-			if errors.Is(err, errClosed) && !closing.Load() {
-				t.Error("a read was refused as on a closed file, and the file is open")
+			// Refused because the file is closed: no failure of the
+			// transfer, and right only once the close has begun. Any
+			// other error is one, and needs a cause, which is looked
+			// for at the end.
+			if errors.Is(err, errClosed) {
+				if !closing.Load() {
+					t.Error("a read was refused as on a closed file, and the file is open")
+				}
+				return
 			}
+			readFailed.Store(true)
 			return
 		case wasClosed:
 			t.Errorf("a read after the close gave %d bytes, %v", n, err)
@@ -431,21 +438,23 @@ func (s *readScenario) run(t *testing.T) {
 	if closedStreams != api.gets {
 		t.Errorf("%d streams are reported, and %d were asked for", closedStreams, api.gets)
 	}
-	if s.workers == 1 && closedServed != served.Load() {
+	if closedServed != served.Load() {
 		t.Errorf("%d bytes are reported as read, and the reads gave %d", closedServed, served.Load())
 	}
-	// A read fails only if the storage service failed, or the file was
-	// closed under it.
-	if readFailed.Load() && !api.failed && s.closeAt < 0 {
+	// A read fails only if the storage service failed.
+	if readFailed.Load() && !api.failed {
 		t.Error("a read failed, and nothing was wrong")
 	}
+	// The download ends with the error of the first read that failed,
+	// with the loss of the connection if none did, and with none
+	// otherwise.
 	switch {
-	case s.lost && !errors.Is(closedErr, sftp.ErrSSHFxConnectionLost) && !readFailed.Load():
-		t.Errorf("the connection was lost and the download is reported to have ended with %v", closedErr)
-	case !s.lost && closedErr != nil && !readFailed.Load():
-		t.Errorf("no read failed and the download is reported to have ended with %v", closedErr)
-	case !s.lost && closedErr == nil && readFailed.Load() && s.closeAt < 0:
+	case readFailed.Load() && closedErr == nil:
 		t.Error("a read failed and the download is reported to have ended without an error")
+	case !readFailed.Load() && s.lost && !errors.Is(closedErr, sftp.ErrSSHFxConnectionLost):
+		t.Errorf("the connection was lost and the download is reported to have ended with %v", closedErr)
+	case !readFailed.Load() && !s.lost && closedErr != nil:
+		t.Errorf("no read failed and the download is reported to have ended with %v", closedErr)
 	}
 	// Reads in an order whose distance is known take as many streams as
 	// that explains: one, one more if the window had to grow, and one for
