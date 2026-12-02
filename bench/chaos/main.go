@@ -112,7 +112,9 @@ type config struct {
 // stats count what the workers did, for the report.
 type stats struct {
 	ops, failed, killed, refusedLogins atomic.Int64
-	problems                           atomic.Int64
+	// stored counts the uploads that were reported stored.
+	stored   atomic.Int64
+	problems atomic.Int64
 }
 
 var problemMu sync.Mutex
@@ -288,6 +290,7 @@ func (w *worker) upload(name string, cut bool) {
 		return
 	}
 	w.files[name] = after
+	w.st.stored.Add(1)
 }
 
 func (w *worker) download(name string, cut bool) {
@@ -490,7 +493,19 @@ func run() error {
 		ws[i] = &worker{id: i, cfg: cfg, st: st, files: map[string]state{}, rng: rand.New(rand.NewPCG(*seed, uint64(i)))}
 		wg.Go(func() { ws[i].run(ctx) })
 	}
-	wg.Wait()
+	// The time is looked at between operations, so a worker ends when the
+	// one it is in ends. A server that answers nothing any more would
+	// keep it for ever: that is a result too, and not one to wait for.
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(*duration + 2*time.Minute):
+		return fmt.Errorf("the workers have not ended two minutes after their time: the server does not answer (seed %d)", *seed)
+	}
 
 	// The gateway finishes what the last connections left: an upload that
 	// was cut off is aborted after its connection has ended.
@@ -505,6 +520,10 @@ func run() error {
 	if st.problems.Load() > 0 {
 		return fmt.Errorf("%d problems, with seed %d", st.problems.Load(), *seed)
 	}
+	// A server that let nobody in leaves nothing wrong behind either.
+	if st.stored.Load() == 0 || objects == 0 {
+		return fmt.Errorf("nothing was done: %d uploads were stored and %d objects are left", st.stored.Load(), objects)
+	}
 	return nil
 }
 
@@ -518,19 +537,39 @@ func check(cfg *config, endpoint string, ws []*worker, st *stats) (objects, uplo
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider(cfg.user, cfg.password, ""),
 	})
+	// Everything in the bucket, not only where the workers write: an
+	// object under a key nobody chose is as wrong as a broken one.
+	keys := map[int][]string{}
+	all := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: &cfg.bucket})
+	for all.HasMorePages() {
+		page, err := all.NextPage(ctx)
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, obj := range page.Contents {
+			key := aws.ToString(obj.Key)
+			var id int
+			var rest string
+			if n, _ := fmt.Sscanf(key, "w%02d/%s", &id, &rest); n < 1 || id < 0 || id >= len(ws) || !strings.HasPrefix(key, fmt.Sprintf("w%02d/", id)) {
+				st.problem("the object %q is not a file of any worker", key)
+				continue
+			}
+			keys[id] = append(keys[id], key)
+		}
+	}
 	for _, w := range ws {
 		prefix := fmt.Sprintf("w%02d/", w.id)
 		found := map[string]bool{}
-		pager := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: &cfg.bucket, Prefix: &prefix})
-		for pager.HasMorePages() {
-			page, err := pager.NextPage(ctx)
-			if err != nil {
-				return 0, 0, err
-			}
-			for _, obj := range page.Contents {
-				name := strings.TrimPrefix(aws.ToString(obj.Key), prefix)
+		{
+			for _, key := range keys[w.id] {
+				obj := struct{ Key *string }{&key}
+				name := strings.TrimPrefix(key, prefix)
 				if name == "" {
 					continue // the marker of the directory
+				}
+				if strings.Contains(name, "/") {
+					st.problem("worker %d: the object %q is below its directory, where it writes nothing", w.id, key)
+					continue
 				}
 				found[name] = true
 				objects++

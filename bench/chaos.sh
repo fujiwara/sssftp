@@ -167,7 +167,9 @@ problems=0
         echo "## Problems"
         echo
         echo '```'
-        grep '^PROBLEM' "$WORK/chaos.err" | head -50
+        # the first fifty; not through head, which would end grep with a
+        # signal that ends the script
+        grep -m50 '^PROBLEM' "$WORK/chaos.err"
         echo '```'
         echo
     fi
