@@ -27,6 +27,13 @@ The logic that runs concurrently is where a test of one case says least: the bug
 | `FuzzUploader`, `TestUploaderRandomScenarios` | An upload: writes out of order from several goroutines, parts in flight, failures, a lost connection |
 | `FuzzReader`, `TestReaderRandomScenarios` | A download: reads in order, out of order within and beyond the window, with parts left out, from several goroutines, over streams that give their data in pieces and fail. With the window and the buffer scaled down to bytes, so that a file of a few kilobytes wraps the ring many times |
 | `FuzzCopyLarge`, `TestCopyLargeRandomScenarios` | The copy in parts of a rename: objects from under one part to more than 10,000 parts of the usual size, a storage service that fails, an object replaced while it is copied, a connection that ends during a call or between two |
+| `FuzzConnDrain`, `TestConnDrainRandomScenarios` | A connection during a shutdown: opens, closes, replies written, a login and drains at many moments, in virtual time, with the instant it is closed compared with a model |
+
+### Virtual time
+
+What depends on time is tested with `testing/synctest`: inside its bubble a timer fires when the test has slept that long, at once and exactly then. So the tests of a draining connection assert the instant it is closed, to the microsecond: a tenth of a second after its last file was closed, later for every reply written meanwhile, no later than a second after it began to wait. The tests of the idle timeout let a request take three hours, and those of `Shutdown` wait two minutes for a transfer, in no time. A goroutine that is left when the test ends, such as a watcher that outlives its connection, fails it.
+
+Two things to know when writing such a test. A mutex is not something the bubble waits for, so a test that deadlocks on one hangs instead of failing. And an event at the very instant a timer fires has no order to assert: the scenarios place every event a few microseconds off.
 
 ## Storage server for local verification
 
