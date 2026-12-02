@@ -67,8 +67,12 @@ loopback interface and without its limit of 20 connections from an
 address, with its defaults otherwise. `GATEWAY_FLAGS` are then
 flags of `sftpgo portable`, such as `--s3-upload-part-size 8`.
 
-A run of both is in
-[docs/sftpgo-comparison.md](../docs/sftpgo-comparison.md). What to keep in mind when reading the two reports side by side:
+`bench/compare.sh` does both, three times in turn (`ROUNDS`), and writes
+the medians as the tables of
+[docs/sftpgo-comparison.md](../docs/sftpgo-comparison.md), which has a run
+of it, into `bench/compare/tables.md`. It takes about a quarter of an
+hour. It is to be run after a change that may affect performance, and the
+page updated with it ([AGENTS.md](../AGENTS.md)). What to keep in mind when reading the two reports side by side:
 
 - SFTPGo passes every transfer through a temporary file in the user's
   directory, so part of what sssftp holds in memory it holds on disk, and
