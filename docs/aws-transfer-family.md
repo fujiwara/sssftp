@@ -2,7 +2,7 @@
 
 sssftp follows AWS Transfer Family for SFTP with Amazon S3 storage where it can: the paths are those of its PATH home directory type, and most limits are the same. This page is for users and operators who know Transfer Family: what is the same, what differs, and which of the client settings AWS recommends are needed here.
 
-It compares with what AWS documents in [Transferring files over a server endpoint using a client](https://docs.aws.amazon.com/transfer/latest/userguide/transfer-file.html) and in the [Transfer Family quotas](https://docs.aws.amazon.com/general/latest/gr/transfer-service.html), as read on 2026-12-01. Only SFTP with S3 storage is compared. The reasons for the differences that were chosen are in [ADR 0034](ADR/0034-differences-from-aws-transfer-family.md).
+It compares with what AWS documents in [Transferring files over a server endpoint using a client](https://docs.aws.amazon.com/transfer/latest/userguide/transfer-file.html) and in the [Transfer Family quotas](https://docs.aws.amazon.com/general/latest/gr/transfer-service.html), as read on 2026-12-01, and where it says "observed", with what a real server did on 2026-12-02 ([verify/aws-transfer-family](../verify/aws-transfer-family/README.md)). Only SFTP with S3 storage is compared. The reasons for the differences that were chosen are in [ADR 0034](ADR/0034-differences-from-aws-transfer-family.md).
 
 ## The same
 
@@ -24,9 +24,9 @@ It compares with what AWS documents in [Transferring files over a server endpoin
 |---|---|---|
 | Changing permissions, owner or times of a file (SETSTAT) | An error, unless the server is set to `SetStatOption=ENABLE_NO_OP` | Always accepted and ignored. There is no setting |
 | An upload whose connection is lost | The part that was received is stored as an object | Nothing is stored, and an object that was there before stays as it was |
-| When an uploaded file can be seen | Not documented | When the client has closed it. Until then it cannot be read or listed by anyone, the connection that writes it included: a read gets the object that was there before, or fails for a new file. The one exception is `stat` on the connection that writes it, which reports the file with the size written so far |
-| `rename` onto an existing file | Not supported | The plain rename is refused. The `posix-rename@openssh.com` extension, which sshfs and rclone use, replaces the file |
-| `rename` of a file larger than 5 GiB | Not documented | Fails |
+| When an uploaded file can be seen | Not documented. Observed: when the upload has ended. During it, neither another SFTP session nor S3 had the file | When the client has closed it. Until then it cannot be read or listed by anyone, the connection that writes it included: a read gets the object that was there before, or fails for a new file. The one exception is `stat` on the connection that writes it, which reports the file with the size written so far |
+| `rename` onto an existing file | Not supported. Observed: the plain rename fails and leaves both files as they were, and the `posix-rename@openssh.com` extension is not supported (the server announces no extensions) | The plain rename is refused. The `posix-rename@openssh.com` extension, which sshfs and rclone use, replaces the file |
+| `rename` of a file larger than 5 GiB | Not documented. Observed: works. A file of 5.5 GiB was renamed in 12 seconds, about as fast as one of 4.5 GiB | Fails: the gateway renames with one CopyObject, which takes 5 GiB at most |
 | Largest file | 5 TB | About 78 GiB with the default parts of 8 MiB. More when the deployment sets larger parts (`Server.PartSize`): the gateway sends up to 10,000 parts of up to 5 GiB each, so the limit is then the largest object the storage service accepts |
 | Files and directories open at once on one connection | Not documented | 32 by default |
 | Connections to one server | 10,000 sessions | No limit unless the deployment sets one |
@@ -49,6 +49,7 @@ It compares with what AWS documents in [Transferring files over a server endpoin
 
 - **Scripts that rely on partial files.** An interrupted upload stores nothing here. For a new file there is then no object. For a file that replaces one, the object that was there before is still there, whole and unchanged. A script that looked for a partial object, or compared sizes to detect one as AWS advises, finds nothing or the old file, and must not take the old file for the new one: its time and size are those of the earlier upload.
 - **Tools that set times or permissions and check the result.** Both are ignored without an error. The time of a file is the time it was stored.
+- **Renames of files above 5 GiB.** They work on Transfer Family and fail here. That includes uploads by clients that write to a temporary name and rename, WinSCP and rclone by default: see [clients.md](clients.md) for the setting that avoids it.
 - **Files above 78 GiB.** They need a deployment with larger parts. Ask the operator, or see [design/upload.md](design/upload.md) for `Server.PartSize`.
 - **Many files open at once.** A client set to transfer more than 32 files in parallel on one connection gets errors for the ones past the limit.
 - **Consumers of the object metadata.** Anything that read `x-amz-meta-user-agent-id` to learn who uploaded an object has to use the audit events instead.
