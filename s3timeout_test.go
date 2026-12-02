@@ -337,6 +337,37 @@ type countingS3 struct {
 	*httptest.Server
 	accepted, open atomic.Int32
 	protoMajor     atomic.Int32
+
+	// The requests that are waited for to be in at once, if any.
+	mu      sync.Mutex
+	need    int
+	waiting int
+	release chan struct{}
+}
+
+// expect makes the next n requests wait for each other: none is answered
+// until all are in, so that each has a connection of its own.
+func (c *countingS3) expect(n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.need, c.waiting, c.release = n, 0, make(chan struct{})
+}
+
+// arrive is called by a request. It returns when the requests that are
+// waited for are all in.
+func (c *countingS3) arrive() {
+	c.mu.Lock()
+	if c.need == 0 {
+		c.mu.Unlock()
+		return
+	}
+	release := c.release
+	if c.waiting++; c.waiting == c.need {
+		c.need = 0
+		close(release)
+	}
+	c.mu.Unlock()
+	<-release
 }
 
 func newCountingS3(t *testing.T, tlsWithHTTP2 bool) *countingS3 {
@@ -344,8 +375,7 @@ func newCountingS3(t *testing.T, tlsWithHTTP2 bool) *countingS3 {
 	c := &countingS3{}
 	c.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.protoMajor.Store(int32(r.ProtoMajor))
-		// long enough for calls made at once to need a connection each
-		time.Sleep(20 * time.Millisecond)
+		c.arrive()
 		w.Header().Set("Content-Type", "application/xml")
 		io.WriteString(w, `<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>`)
 	}))
@@ -446,6 +476,7 @@ func TestS3MaxIdleConns(t *testing.T) {
 	}{{0, 8}, {3, 3}} {
 		storage := newCountingS3(t, false)
 		srv := &Server{S3MaxIdleConns: tc.limit}
+		storage.expect(8)
 		var wg sync.WaitGroup
 		for i := range 8 {
 			wg.Go(func() {
@@ -502,6 +533,7 @@ func testSharedHTTPClientSpeaksHTTP1(t *testing.T, stall time.Duration, name str
 			ask(tr)
 		}}
 		client := newS3Client(storage.session("key"), srv.s3Settings())
+		storage.expect(4)
 		var wg sync.WaitGroup
 		for range 4 {
 			wg.Go(func() { listBuckets(t, client) })

@@ -123,6 +123,10 @@ type Server struct {
 	// the SDK. Afterwards the Server sets what it needs itself: HTTP/1.1
 	// only, the idle connections S3MaxIdleConns says, no limit on the
 	// connections in use, and the stall timeout around the dialer.
+	//
+	// A TLS dialer set here (DialTLSContext) makes the handshake itself,
+	// and must not offer HTTP/2 in it: the transport speaks HTTP/1.1 on
+	// whatever connection it is given.
 	ConfigureS3Transport func(*http.Transport)
 	// ConfigureS3 changes the options of the S3 client made for each
 	// connection, after the Session has been applied to them. It is the
