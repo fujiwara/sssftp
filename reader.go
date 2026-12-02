@@ -41,6 +41,25 @@ const (
 	maxReadBuffer = readWindow + readSlack
 )
 
+// readSizes are the sizes a reader works with. They are those of the
+// constants above, except in tests, which read objects of kilobytes.
+type readSizes struct {
+	window, windowInitial, skipLimit, behind, slack, initialBuffer int64
+}
+
+var defaultReadSizes = readSizes{
+	window:        readWindow,
+	windowInitial: readWindowInitial,
+	skipLimit:     readSkipLimit,
+	behind:        readBehind,
+	slack:         readSlack,
+	initialBuffer: readInitialBuffer,
+}
+
+// maxBuffer is the size the buffer grows to, for requests of up to slack
+// bytes.
+func (sz readSizes) maxBuffer() int64 { return sz.window + sz.slack }
+
 // reader serves the reads of one SFTP file handle from an S3 object.
 //
 // SFTP clients read a file as many small requests that are nearly, but not
@@ -71,8 +90,10 @@ type reader struct {
 	bufStart int64
 	served   int64
 	streams  int // streams opened: GetObject calls
+	// sz are the sizes of the window and the buffer.
+	sz readSizes
 	// window is how much behind the newest byte read is kept:
-	// readWindowInitial, or readWindow once a request needed more.
+	// sz.windowInitial, or sz.window once a request needed more.
 	window int64
 	// streamStart is the offset the stream began at.
 	streamStart int64
@@ -81,7 +102,7 @@ type reader struct {
 }
 
 func newReader(ctx context.Context, client getObjectAPI, bucket, key string, size int64, onClose func(int64, int, error)) *reader {
-	return &reader{ctx: ctx, client: client, bucket: bucket, key: key, size: size, onClose: onClose, window: readWindowInitial}
+	return &reader{ctx: ctx, client: client, bucket: bucket, key: key, size: size, onClose: onClose, sz: defaultReadSizes, window: defaultReadSizes.windowInitial}
 }
 
 // ReadAt implements io.ReaderAt. It is safe for concurrent use.
@@ -97,7 +118,7 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 	}
 	end := min(off+int64(len(p)), r.size)
 	streamPos := r.bufStart + int64(r.held)
-	if r.body != nil && off < r.bufStart && off >= r.streamStart && streamPos-off <= maxReadBuffer {
+	if r.body != nil && off < r.bufStart && off >= r.streamStart && streamPos-off <= r.sz.maxBuffer() {
 		// The stream has passed this request and its data is gone from
 		// the buffer, but the buffer of the full window would have had
 		// it: this client is further out of order than the window
@@ -106,20 +127,20 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 		// where the old one was, since the requests sent along with
 		// this one can be anywhere in between, or just ahead. A new
 		// stream is then paid for once per file.
-		r.window = readWindow
-		start := max(r.streamStart, streamPos-maxReadBuffer)
+		r.window = r.sz.window
+		start := max(r.streamStart, streamPos-r.sz.maxBuffer())
 		if err := r.restart(start); err != nil {
 			r.failed(err)
 			return 0, err
 		}
-		if err := r.fill(max(start, streamPos-readSlack), streamPos); err != nil {
+		if err := r.fill(max(start, streamPos-r.sz.slack), streamPos); err != nil {
 			r.reset()
 			err = sftpError(err)
 			r.failed(err)
 			return 0, err
 		}
-	} else if r.body == nil || off < r.bufStart || off > streamPos+readSkipLimit {
-		if err := r.restart(max(0, off-readBehind)); err != nil {
+	} else if r.body == nil || off < r.bufStart || off > streamPos+r.sz.skipLimit {
+		if err := r.restart(max(0, off-r.sz.behind)); err != nil {
 			r.failed(err)
 			return 0, err
 		}
@@ -182,7 +203,7 @@ func (r *reader) fill(off, end int64) error {
 	}
 	// The buffer has to hold the request whole, and holds the window
 	// before it if it can. It is no larger than the object.
-	limit := int(min(r.size, r.window+max(readSlack, end-off)))
+	limit := int(min(r.size, r.window+max(r.sz.slack, end-off)))
 	if skip := end - streamPos - int64(limit); skip > 0 {
 		// The request is further ahead than the buffer is large: what
 		// would not stay in it is read and thrown away.
@@ -196,7 +217,7 @@ func (r *reader) fill(off, end int64) error {
 	}
 	need := int(end - streamPos)
 	if r.held+need > len(r.buf) && len(r.buf) < limit {
-		r.grow(min(limit, max(r.held+need, 2*len(r.buf), readInitialBuffer)))
+		r.grow(min(limit, max(r.held+need, 2*len(r.buf), int(r.sz.initialBuffer))))
 	}
 	if over := r.held + need - len(r.buf); over > 0 {
 		// The newest data takes the place of the oldest. None of that is
