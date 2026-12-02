@@ -5,11 +5,26 @@
 | Layer | What it covers | Needs a storage server |
 |---|---|---|
 | Unit tests | Path resolver, upload reordering and part assembly, read window | No |
+| Scenario tests | What runs concurrently, in orders and with failures nobody wrote down. See [below](#scenario-tests) | No |
 | Integration tests | A real `sssftp.Server` on a local port, driven by the `github.com/pkg/sftp` client, against an S3-compatible server | Yes |
 | Client compatibility run | The reference server, driven by real SFTP client programs. See [below](#client-compatibility-run) | Yes |
 | Load test | Throughput and memory of the reference server under many transfers at once (`bench/run.sh`). Run by hand; a run is written up in [load-test.md](../load-test.md) | Yes |
 
 The upload logic is tested mostly at the unit level with a fake S3 API, because out-of-order and limit cases are hard to produce reliably through a real client.
+
+## Scenario tests
+
+The logic that runs concurrently is where a test of one case says least: the bug is in an order of events nobody thought of. For that logic a test makes scenarios instead of cases, and checks what must hold after any of them. See [ADR 0040](../ADR/0040-scenario-tests-for-concurrent-logic.md).
+
+- **A scenario** is made from the bytes of an input: the sizes and order of the operations, how many goroutines make them, what the storage service does wrong and when, and when the connection ends.
+- **The storage service** is a fake that keeps to the rules of the real one and records every call that breaks them: a part uploaded to an upload that was aborted, an upload completed while a part is still on its way, an abort made with a context that is already done.
+- **What must hold** is checked at the end, whatever happened: a file that was reported stored is whole, one that was not has left nothing, a multipart upload ended once, no call is still in flight, and a scenario in which nothing went wrong succeeded.
+- **The inputs** come from three places. `go test` runs a few that are written down, and a few thousand made at random, with a seed it prints on failure (`SSSFTP_TEST_SEED` runs it again). `make fuzz` lets Go's fuzzer make new ones, guided by the code they reach, and keeps one that fails under `testdata/fuzz`, where it runs with the other tests from then on.
+- **A test that finds nothing** proves little by itself, so each was tried on the code with bugs put in on purpose: an abort left out, a part's failure not looked at, a buffer not copied. The test has to catch them.
+
+| Test | Logic |
+|---|---|
+| `FuzzUploader`, `TestUploaderRandomScenarios` | An upload: writes out of order from several goroutines, parts in flight, failures, a lost connection |
 
 ## Storage server for local verification
 
@@ -27,7 +42,8 @@ s3rp is run through its `s3tests-harness` command, which serves the gateway with
 
 | Command | What it does |
 |---|---|
-| `make test` | Unit tests. Integration tests are skipped |
+| `make test` | Unit tests and scenario tests. Integration tests are skipped |
+| `make fuzz` | Each fuzz test for 30 seconds (`FUZZTIME`), making new scenarios |
 | `make test-integration` | Starts versitygw, runs all tests, stops versitygw |
 | `make test-integration-s3rp` | The same with s3rp, including the tenant isolation test |
 | `make run-versitygw` | Runs versitygw in the foreground with a bucket named `test` |

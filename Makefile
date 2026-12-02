@@ -1,4 +1,4 @@
-.PHONY: clean test test-integration test-integration-s3rp run-versitygw run-local install dist
+.PHONY: clean test fuzz test-integration test-integration-s3rp run-versitygw run-local install dist
 
 # Local S3-compatible server (versitygw) used for verification.
 # Each directory under VGW_DIR is a bucket.
@@ -26,6 +26,15 @@ clean:
 
 test:
 	go test -race ./...
+
+# Each fuzz test for FUZZTIME, making new inputs. A failing input is kept
+# under testdata/fuzz and then runs with the other tests.
+FUZZTIME ?= 30s
+fuzz:
+	@go test -list '^Fuzz' . | grep '^Fuzz' | while read -r f; do \
+		echo "== $$f"; \
+		go test -run '^$$' -fuzz "^$$f\$$" -fuzztime $(FUZZTIME) . || exit 1; \
+	done
 
 # Start versitygw, run all tests including the integration tests, stop versitygw.
 test-integration:
