@@ -171,10 +171,16 @@ problems=0
     echo "$(date -u +%Y-%m-%d), $WORKERS workers for $DURATION s, the server restarted every $RESTART_EVERY s ($runs servers in all) with \`-shutdown-timeout $SHUTDOWN_TIMEOUT $GATEWAY_FLAGS\`."
     echo
     echo '```'
-    grep '^chaos: seed' "$WORK/chaos.err" || true
+    # what the workers said of themselves: their seed, and why they
+    # failed if it was for something else than a problem they found
+    grep '^chaos:' "$WORK/chaos.err" || true
     cat "$WORK/chaos.out"
     echo '```'
     echo
+    if [ "$chaos_status" != 0 ]; then
+        echo "The workers ended with status $chaos_status."
+        echo
+    fi
     if grep -q '^PROBLEM' "$WORK/chaos.err"; then
         echo "## Problems"
         echo
@@ -214,6 +220,12 @@ problems=0
         cat "$WORK/goroutines.diff"
         echo '```'
         problems=$((problems + 1))
+    fi
+    echo
+    if [ "$chaos_status" = 0 ] && [ "$problems" = 0 ]; then
+        echo "**Result: nothing wrong was found.**"
+    else
+        echo "**Result: FAILED.** See above."
     fi
 } > "$WORK/report.md"
 cat "$WORK/report.md"
