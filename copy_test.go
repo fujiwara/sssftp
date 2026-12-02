@@ -36,6 +36,7 @@ func (a *copyAPI) HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.O
 		ContentLength: &a.size,
 		ETag:          new(`"source-etag"`),
 		ContentType:   new("text/csv"),
+		Expires:       new(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)),
 		Metadata:      map[string]string{"origin": "test"},
 	}, nil
 }
@@ -109,6 +110,9 @@ func TestCopyLarge(t *testing.T) {
 		}
 		if got := aws.ToString(api.created.Bucket) + "/" + aws.ToString(api.created.Key); got != "other/moved.bin" {
 			t.Errorf("the upload was created at %s", got)
+		}
+		if !aws.ToTime(api.created.Expires).Equal(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)) {
+			t.Errorf("the expiry of the object was not carried over: %v", api.created.Expires)
 		}
 		if aws.ToString(api.created.ContentType) != "text/csv" || api.created.Metadata["origin"] != "test" {
 			t.Errorf("the content type and metadata of the object were not carried over: %q, %v",

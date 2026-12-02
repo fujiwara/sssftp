@@ -16,9 +16,9 @@ A larger object is copied as a multipart upload whose parts the storage service 
 - `Server.MaxRenameSize` is the size of the largest file that can be renamed. It is 5 GiB by default, so nothing changes for a deployment that does not set it (`-max-rename-size` in the reference server).
 - Up to 5 GiB a rename is one CopyObject as before, whatever the limit. Above, up to the limit, the object is copied in parts of 256 MiB, four at a time, or in larger parts if it would otherwise need more than 10,000.
 - The parts are copied on the condition that the object still has the ETag it had when its size was read, so an object replaced during the copy fails the rename instead of being mixed.
-- The new object gets the content type, the other content headers and the metadata of the old one, which CopyObject carries over by itself and a multipart upload does not.
+- The new object gets the content type, the other content headers, the expiry and the metadata of the old one, which CopyObject carries over by itself and a multipart upload does not.
 - If a part fails, the multipart upload is aborted and the destination is as it was. The source is deleted only when the copy is complete.
-- The copy ends when the connection does, or when a `Shutdown` stops waiting, and is aborted then. The context of an SFTP request is not enough for that: it is done only after the session has ended, which waits for the request. A rename up to 5 GiB is left as it was, one call that the storage service completes or does not.
+- The copy ends when the connection does, or when a `Shutdown` stops waiting, and is aborted then. So does the delete of the source that follows it: if the connection ends in between, both names exist. The context of an SFTP request is not enough for that: it is done only after the session has ended, which waits for the request. A rename up to 5 GiB is left as it was, one call that the storage service completes or does not.
 - The limit is checked again on the object that is copied, which is the one the condition on the ETag holds for: it can have been replaced by a larger one since the rename looked.
 - While a copy in parts runs it counts as an open file of its connection.
 - A file above the limit is refused with an error that names the limit.

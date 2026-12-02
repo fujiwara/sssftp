@@ -388,7 +388,7 @@ func (h *handler) Filecmd(req *sftp.Request) error {
 		// set them after an upload, so the request is accepted and ignored.
 		name, do = OpSetstat, func(context.Context) error { return nil }
 	case "Rename":
-		name, do = OpRename, func(ctx context.Context) error { return h.rename(ctx, req, false) }
+		return h.renameObserved(req, false)
 	case "Remove":
 		name, do = OpRemove, func(ctx context.Context) error { return h.remove(ctx, req) }
 	case "Mkdir":
@@ -422,13 +422,27 @@ func (h *handler) StatVFS(req *sftp.Request) (*sftp.StatVFS, error) {
 func (h *handler) PosixRename(req *sftp.Request) error {
 	h.logRequest(req)
 	defer h.act.begin()()
+	return h.renameObserved(req, true)
+}
+
+// renameObserved renames and tells the observer of it.
+func (h *handler) renameObserved(req *sftp.Request, overwrite bool) error {
 	ctx, end := h.observe(req.Context(), OpRename, req.Filepath, req.Target)
-	err := h.rename(ctx, req, true)
+	var release func()
+	err := h.rename(ctx, req, overwrite, &release)
 	end(err, 0)
+	if release != nil {
+		// Last, after the event and the outcome have been reported: this
+		// may close the connection of a server shutting down.
+		release()
+	}
 	return err
 }
 
-func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool) (err error) {
+// rename renames a file. If it counts as an open file of the connection
+// while it runs, it sets release to what the caller has to call when
+// everything about the rename is done.
+func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool, release *func()) (err error) {
 	src, err := h.objectLocation(req.Filepath)
 	if err != nil {
 		return err
@@ -475,7 +489,9 @@ func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool)
 		// that can take hours would go on after the client is gone, or
 		// after Shutdown has given up waiting, and then replace the
 		// destination and delete the source.
-		ctx, stop := h.untilConnEnds(ctx)
+		// That holds for the delete of the source as well.
+		var stop func()
+		ctx, stop = h.untilConnEnds(ctx)
 		defer stop()
 		// A copy in parts takes as long as the file is large. It counts
 		// as an open file while it runs: Shutdown then waits for it as
@@ -485,7 +501,7 @@ func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool)
 		if openErr != nil {
 			return h.refused(req, openErr, slog.LevelWarn)
 		}
-		defer done()
+		*release = done
 		err = h.copyLarge(ctx, src, dst)
 	} else {
 		_, err = h.client.CopyObject(ctx, &s3.CopyObjectInput{

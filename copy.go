@@ -66,6 +66,7 @@ func (h *handler) copyLarge(ctx context.Context, src, dst location) error {
 		ContentLanguage:    head.ContentLanguage,
 		ContentDisposition: head.ContentDisposition,
 		CacheControl:       head.CacheControl,
+		Expires:            head.Expires,
 		Metadata:           head.Metadata,
 	})
 	if err != nil {
