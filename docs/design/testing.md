@@ -25,6 +25,7 @@ The logic that runs concurrently is where a test of one case says least: the bug
 | Test | Logic |
 |---|---|
 | `FuzzUploader`, `TestUploaderRandomScenarios` | An upload: writes out of order from several goroutines, parts in flight, failures, a lost connection |
+| `FuzzReader`, `TestReaderRandomScenarios` | A download: reads in order, out of order within and beyond the window, with parts left out, from several goroutines, over streams that give their data in pieces and fail. With the window and the buffer scaled down to bytes, so that a file of a few kilobytes wraps the ring many times |
 
 ## Storage server for local verification
 
