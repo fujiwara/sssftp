@@ -21,17 +21,17 @@ import (
 	"github.com/pkg/sftp"
 )
 
-// maxCopySize is the largest object a single CopyObject can copy.
-const maxCopySize = 5 * 1024 * 1024 * 1024
-
 // handler serves the SFTP requests of one connection against S3.
 type handler struct {
 	ctx       context.Context
 	client    s3API
 	resolver  pathResolver
 	uploadCfg uploadConfig
-	emit      func(ev *Event)
-	logger    *slog.Logger
+	// maxRenameSize is the size of the largest file that can be renamed,
+	// or zero for DefaultMaxRenameSize.
+	maxRenameSize int64
+	emit          func(ev *Event)
+	logger        *slog.Logger
 	// act, if set, is told when a request is being served, for the idle
 	// timeout.
 	act *activity
@@ -450,8 +450,8 @@ func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool)
 	if srcInfo.IsDir() {
 		return unsupported("renaming a directory")
 	}
-	if srcInfo.Size() > maxCopySize {
-		return unsupported("renaming a file larger than 5 GiB")
+	if limit := h.renameLimit(); srcInfo.Size() > limit {
+		return unsupported("renaming a file larger than " + sizeString(limit))
 	}
 	if src == dst {
 		return nil
@@ -464,17 +464,51 @@ func (h *handler) rename(ctx context.Context, req *sftp.Request, overwrite bool)
 	case err != nil && err != sftp.ErrSSHFxNoSuchFile:
 		return err
 	}
-	_, err = h.client.CopyObject(ctx, &s3.CopyObjectInput{
-		Bucket:     &dst.Bucket,
-		Key:        &dst.Key,
-		CopySource: new(copySource(src)),
-	})
+	if srcInfo.Size() > maxCopySize {
+		// A copy in parts takes as long as the file is large. It counts
+		// as an open file while it runs: Shutdown then waits for it as
+		// for a transfer, a connection that is draining does not start
+		// one, and the limits on open files bound how many run at once.
+		done, openErr := h.conn.fileOpened()
+		if openErr != nil {
+			return h.refused(req, openErr, slog.LevelWarn)
+		}
+		defer done()
+		err = h.copyLarge(ctx, src, dst)
+	} else {
+		_, err = h.client.CopyObject(ctx, &s3.CopyObjectInput{
+			Bucket:     &dst.Bucket,
+			Key:        &dst.Key,
+			CopySource: new(copySource(src)),
+		})
+	}
 	if err != nil {
 		return sftpError(err)
 	}
 	// Not atomic: if this delete fails, both objects exist.
 	_, err = h.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &src.Bucket, Key: &src.Key})
 	return sftpError(err)
+}
+
+// renameLimit is the size of the largest file that can be renamed.
+func (h *handler) renameLimit() int64 {
+	if h.maxRenameSize > 0 {
+		return h.maxRenameSize
+	}
+	return DefaultMaxRenameSize
+}
+
+// sizeString is a size in the largest binary unit it is a whole number of.
+func sizeString(n int64) string {
+	for _, u := range []struct {
+		size int64
+		name string
+	}{{1 << 40, "TiB"}, {1 << 30, "GiB"}, {1 << 20, "MiB"}} {
+		if n >= u.size && n%u.size == 0 {
+			return fmt.Sprintf("%d %s", n/u.size, u.name)
+		}
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 // copySource returns loc in the form CopyObject expects: the bucket and key

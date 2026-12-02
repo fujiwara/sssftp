@@ -90,6 +90,8 @@ Memory is decided by the transfers in progress, not by the connections. These ar
 
 Budget downloads apart from uploads: `MaxUploads` does not limit them, and there is no limit on the downloads of the whole server. A connection can have up to `MaxOpenFiles` files open for reading at up to about 10 MiB each, so what bounds downloads is the connections times that, and the limits on open files of the tenants. Where downloads are many, it is the tenants' `MaxOpenFiles` that keeps them within the instance.
 
+**Renames of files above 5 GiB** are refused unless you set `MaxRenameSize`. Such a file is copied in parts on the storage service, and the client waits for one answer as long as that takes, so choose the size from how fast your storage service copies: measure a rename of a few gigabytes against it, and allow what stays within the time your users' clients wait for an answer. A copy in progress counts as an open file of its connection, and a shutdown waits for it. Leave the limit at its default if your users can turn off uploads to a temporary name ([clients.md](clients.md)): then nothing renames large files.
+
 Files larger than about 78 GiB need larger parts. Let them grow with the file, so that small uploads do not pay for it:
 
 ```go
@@ -203,7 +205,7 @@ Worth an alert: operations with the outcome `limit_exceeded` (a limit is too low
 
 - Uploads cannot be resumed or appended to, and a file appears when its upload is complete.
 - Permissions, owners and times cannot be set; requests to set them succeed and do nothing.
-- WinSCP and rclone upload to a temporary name and rename, which here costs a copy on the storage service for every file and fails above 5 GiB. Turning that off is faster and cheaper, with one trade-off to tell users about: a client that closes a file it gave up on, after a canceled transfer or a local read error, then replaces the existing file with an incomplete one. Users who must never lose an existing file to a failed upload should keep the temporary name for files up to 5 GiB, or upload under another name and rename. See [clients.md](clients.md), which has the settings for each client that is tested.
+- WinSCP and rclone upload to a temporary name and rename, which here costs a copy on the storage service for every file and fails above 5 GiB, or above `MaxRenameSize` if you set it. Turning that off is faster and cheaper, with one trade-off to tell users about: a client that closes a file it gave up on, after a canceled transfer or a local read error, then replaces the existing file with an incomplete one. Users who must never lose an existing file to a failed upload should keep the temporary name for files up to 5 GiB, or upload under another name and rename. See [clients.md](clients.md), which has the settings for each client that is tested.
 - rclone must keep `--sftp-chunk-size` at its default of 32k: with a larger value its downloads fail. Programs built on the same library (`pkg/sftp`) with a larger packet size can get a part of a file without an error. See [clients.md](clients.md#rclone-leave-the-chunk-size-at-32k).
 - Users who come from AWS Transfer Family: [aws-transfer-family.md](aws-transfer-family.md).
 

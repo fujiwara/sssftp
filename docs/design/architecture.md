@@ -66,6 +66,7 @@ err := srv.Serve(ctx, listener)
 - `Serve` takes a `net.Listener` so the embedding program controls how connections arrive.
 - `Serve` runs until its context is canceled or `Shutdown` is called. Canceling the context closes the listener and all connections at once, which aborts uploads in progress. `Shutdown` lets them finish. See [below](#shutdown).
 - `UploadConcurrency` and `ReorderBufferSize` tune memory use per upload. See [upload.md](upload.md).
+- `MaxRenameSize` is the largest file that can be renamed, 5 GiB by default. See [filesystem.md](filesystem.md#rename).
 - `MaxConnections`, `MaxConnectionsPerAddress`, `MaxConnectionsPerUser`, `IdleTimeout` and `HandshakeTimeout` limit connections. See [below](#limits-on-connections).
 
 ## Limits on connections

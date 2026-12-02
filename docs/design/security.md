@@ -47,6 +47,7 @@ The library implements the strict key exchange extension against the Terrapin at
 | Sessions per connection | `MaxSessions` | 10 | 10 |
 | Open files and directories per connection | `MaxOpenFiles` | 32 | 32 |
 | Uploads in progress on the server | `MaxUploads` | unlimited | unlimited |
+| Size of a file that can be renamed | `MaxRenameSize` | 5 GiB | 5 GiB |
 | Connections, uploads and open files of a tenant | `Session.TenantLimits` | none | what the user file says |
 | Idle time | `IdleTimeout` | 30 minutes | 10 minutes |
 | A call to S3 without object data | `S3Timeout` | 30 seconds | 30 seconds |
