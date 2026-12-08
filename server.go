@@ -667,11 +667,17 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	if user == "" {
 		user = conn.User()
 	}
+	// The algorithm of the host key the client was shown, which tells
+	// an operator who serves two host keys who still uses the old one.
+	var hostKeyAlgorithm string
+	if meta, ok := conn.Conn.(ssh.AlgorithmsConnMetadata); ok {
+		hostKeyAlgorithm = meta.Algorithms().HostKey
+	}
 	// refuse tells of a login that authenticated and is closed for a limit.
 	refuse := func(err error) {
 		emitLogin(&Event{
 			Type: EventLoginRefused, User: user, Tenant: sess.Tenant, Method: loginMethod,
-			ClientVersion: string(conn.ClientVersion()), Err: err,
+			ClientVersion: string(conn.ClientVersion()), HostKeyAlgorithm: hostKeyAlgorithm, Err: err,
 		})
 	}
 	if !s.limits.acquireUser(user, s.MaxConnectionsPerUser) {
@@ -701,7 +707,10 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		// events of a connection are emitted.
 		hook.HandleEvent(context.WithoutCancel(ctx), ev)
 	}
-	emit(&Event{Type: EventLogin, ClientVersion: string(conn.ClientVersion()), Method: loginMethod})
+	emit(&Event{
+		Type: EventLogin, ClientVersion: string(conn.ClientVersion()),
+		HostKeyAlgorithm: hostKeyAlgorithm, Method: loginMethod,
+	})
 	defer emit(&Event{Type: EventLogout})
 
 	// connGoneCtx is done when the connection has ended, which ctx is not

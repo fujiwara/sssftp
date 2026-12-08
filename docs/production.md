@@ -123,6 +123,7 @@ srv := &sssftp.Server{
 ```
 
 - **Host key.** Every instance behind one address must have the same key, or clients see the key change and refuse to connect. Keep it where the service keeps its secrets, and publish its fingerprint. Ed25519 is enough for current clients; add an RSA key if old ones must connect.
+- **Replacing the host key.** A client refuses a server whose key has changed, so a key is not swapped: the new one, of another algorithm, is served beside the old one in `Server.HostKeys`. Clients that know the old key go on choosing it. Publish the new fingerprint, and remove the old key when the `login` events no longer show its algorithm (`host_key_algorithm` in the default log), or on a date you have announced. Two keys of the same algorithm cannot be served together.
 - **`AuthLimiter`.** `MemoryAuthLimiter` counts failed logins per client address in the process. With several instances an attacker gets the allowance on each; implement `AuthLimiter` on a shared store if that matters.
 - **Old clients.** The defaults leave out SHA-1. A client that needs `ssh-rsa` signatures or an old key exchange is refused until the program names those algorithms in `Server.KeyExchanges`, `MACs`, `HostKeyAlgorithms` and `PublicKeyAuthAlgorithms`. See [design/security.md](design/security.md#algorithms).
 
@@ -176,7 +177,7 @@ Give it as long as your largest transfers take, and tell the orchestrator to wai
 
 - **`Logger`** gets diagnostics: connections refused before they log in, failures of the storage service, and at debug level every request. What users did, and what they were refused, is in the events.
 - **`EventHook`** gets the events an audit needs, each with the time, the user, the tenant and the client address:
-  - `login`, `logout`, with how the user authenticated
+  - `login`, `logout`, with how the user authenticated, the version string of the client and the algorithm of the host key it was shown
   - `login_failed`: a wrong password, each time, or a connection that offered public keys and ended without a login, once
   - `login_refused`: a login that authenticated and was closed because the user or the tenant had as many connections as it may
   - `read`, `write`, `remove`, `mkdir`, `rmdir`, `rename`, with the path, the target of a rename, the bytes of a read or write, and the error if it failed. A file that could not be opened has a `read` or `write` event with the error, and so has an open that a limit refused

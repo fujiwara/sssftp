@@ -10,6 +10,8 @@ What a deployment can see of the gateway, and where it comes from.
 
 Events carry the tenant of the user, when the session names one.
 
+A `login`, and a `login_refused`, says which client it was and which host key it was shown: the version string of the client and the host key algorithm of the handshake. A server that has two host keys, while one replaces the other, sees there who still uses the old one.
+
 What failed is an event too, since an audit wants the attempts:
 
 - `login_failed` is a wrong password, each time, or a connection that offered public keys and ended without a login, once: a client offers several keys before the right one, and that is not several failures.
