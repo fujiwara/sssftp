@@ -3004,8 +3004,10 @@ func TestEventsOfFailures(t *testing.T) {
 			if len(evs) != 2 {
 				return fmt.Errorf("%d events", len(evs))
 			}
+			// in either order: the server records each login by itself
 			got := []string{evs[0].HostKeyAlgorithm, evs[1].HostKeyAlgorithm}
-			if want := []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512}; !slices.Equal(got, want) {
+			slices.Sort(got)
+			if want := []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoED25519}; !slices.Equal(got, want) {
 				t.Errorf("host key algorithms %q, want %q", got, want)
 			}
 			return nil
