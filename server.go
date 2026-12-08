@@ -28,6 +28,11 @@ type Server struct {
 	// HostKeys are the SSH host keys. Instances behind one load balancer
 	// must share them.
 	//
+	// There can be one of a type, as ssh-ed25519 or ssh-rsa are, and a
+	// client is shown the one whose algorithm it asks for first. That is
+	// how a key is replaced by one of another type: both are served
+	// until clients know the new one.
+	//
 	// An RSA key signs with SHA-2 only (rsa-sha2-256, rsa-sha2-512), not
 	// with the SHA-1 signature ssh-rsa, unless HostKeyAlgorithms says
 	// otherwise.
@@ -425,7 +430,15 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 		// No software version: it would tell an attacker what to look up.
 		ServerVersion: "SSH-2.0-sssftp",
 	}
+	types := make(map[string]bool, len(s.HostKeys))
 	for _, key := range s.HostKeys {
+		// The SSH library would keep the last of them without a word,
+		// and the others would never be shown to a client.
+		keyType := key.PublicKey().Type()
+		if types[keyType] {
+			return nil, fmt.Errorf("sssftp: more than one host key of type %s", keyType)
+		}
+		types[keyType] = true
 		key, err := restrictHostKey(key, algorithms.HostKeys)
 		if err != nil {
 			return nil, err

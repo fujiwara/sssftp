@@ -1,6 +1,22 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/pem"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+)
 
 func TestParseSize(t *testing.T) {
 	for in, want := range map[string]int64{
@@ -48,4 +64,120 @@ func TestS3MaxIdleConnsFlag(t *testing.T) {
 	if _, err = parseOptions([]string{"-s3-max-idle-conns", "-1"}); err == nil {
 		t.Error("a negative number was accepted")
 	}
+}
+
+func writeHostKey(t *testing.T, path string, key any) ssh.PublicKey {
+	t.Helper()
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer.PublicKey()
+}
+
+func TestHostKeyFlag(t *testing.T) {
+	o, err := parseOptions([]string{"-host-key", "a", "-host-key", "b"})
+	if err != nil || !slices.Equal(o.hostKeys, []string{"a", "b"}) {
+		t.Errorf("hostKeys = %q, %v", o.hostKeys, err)
+	}
+	if o, err = parseOptions(nil); err != nil || len(o.hostKeys) != 0 {
+		t.Errorf("without the flag: %q, %v", o.hostKeys, err)
+	}
+	if _, err = parseOptions([]string{"-host-key", ""}); err == nil {
+		t.Error("an empty path was accepted")
+	}
+}
+
+func TestLoadHostKeys(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	dir := t.TempDir()
+
+	t.Run("no path is a temporary key", func(t *testing.T) {
+		keys, err := loadHostKeys(nil, logger)
+		if err != nil || len(keys) != 1 || keys[0].PublicKey().Type() != ssh.KeyAlgoED25519 {
+			t.Fatalf("keys %v, %v", keys, err)
+		}
+	})
+
+	t.Run("a single key is created and read again", func(t *testing.T) {
+		path := filepath.Join(dir, "created")
+		created, err := loadHostKeys([]string{path}, logger)
+		if err != nil || len(created) != 1 {
+			t.Fatalf("keys %v, %v", created, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("the key file has mode %o, want 600", perm)
+		}
+		again, err := loadHostKeys([]string{path}, logger)
+		if err != nil || len(again) != 1 {
+			t.Fatalf("keys %v, %v", again, err)
+		}
+		if !bytes.Equal(created[0].PublicKey().Marshal(), again[0].PublicKey().Marshal()) {
+			t.Error("the key read is not the key created")
+		}
+	})
+
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPath, rsaPath := filepath.Join(dir, "ed25519"), filepath.Join(dir, "rsa")
+	edPub := writeHostKey(t, edPath, edKey)
+	rsaPub := writeHostKey(t, rsaPath, rsaKey)
+
+	t.Run("several keys in the order given", func(t *testing.T) {
+		keys, err := loadHostKeys([]string{rsaPath, edPath}, logger)
+		if err != nil || len(keys) != 2 {
+			t.Fatalf("keys %v, %v", keys, err)
+		}
+		for i, want := range []ssh.PublicKey{rsaPub, edPub} {
+			if !bytes.Equal(keys[i].PublicKey().Marshal(), want.Marshal()) {
+				t.Errorf("key %d is of type %s, want %s", i, keys[i].PublicKey().Type(), want.Type())
+			}
+		}
+		want := []string{
+			"ssh-rsa " + ssh.FingerprintSHA256(rsaPub),
+			"ssh-ed25519 " + ssh.FingerprintSHA256(edPub),
+		}
+		if got := hostKeyFingerprints(keys); !slices.Equal(got, want) {
+			t.Errorf("fingerprints %q, want %q", got, want)
+		}
+	})
+
+	t.Run("none of several is created", func(t *testing.T) {
+		missing := filepath.Join(dir, "missing")
+		if _, err := loadHostKeys([]string{edPath, missing}, logger); err == nil || !strings.Contains(err.Error(), "does not exist") {
+			t.Errorf("error %v, want one that says the key does not exist", err)
+		}
+		if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the missing key was created: %v", err)
+		}
+	})
+
+	t.Run("a file that is not a key", func(t *testing.T) {
+		bad := filepath.Join(dir, "bad")
+		if err := os.WriteFile(bad, []byte("not a key"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, paths := range [][]string{{bad}, {edPath, bad}} {
+			if _, err := loadHostKeys(paths, logger); err == nil || !strings.Contains(err.Error(), bad) {
+				t.Errorf("error %v, want one that names the file", err)
+			}
+		}
+	})
 }
