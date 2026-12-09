@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.1.1](https://github.com/fujiwara/sssftp/compare/v0.1.0...v0.1.1) - 2026-12-09
+
+- Record the host key algorithm in login events by @fujiwara in https://github.com/fujiwara/sssftp/pull/84
+- cmd/sssftp: accept several host keys by @fujiwara in https://github.com/fujiwara/sssftp/pull/86
+- Tell clients that have logged in of all host keys by @fujiwara in https://github.com/fujiwara/sssftp/pull/87
+
 ## [v0.1.0](https://github.com/fujiwara/sssftp/commits/v0.1.0) - 2026-12-02
 
 - Test against s3rp as a second backend by @fujiwara in https://github.com/fujiwara/sssftp/pull/5
