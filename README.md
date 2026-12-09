@@ -53,7 +53,7 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | Flag | Default | Meaning |
 |---|---|---|
 | `-listen` | `127.0.0.1:2222` | Address to listen on |
-| `-host-key` | (temporary key) | Path to the SSH host private key. Created if it does not exist |
+| `-host-key` | (temporary key) | Path to the SSH host private key. Created, as an Ed25519 key, if it does not exist. Can be given more than once, for keys of different types that all exist: see [replacing the host key](docs/production.md#the-server) |
 | `-access-key-login` | `true` | Accept an S3 access key ID and secret access key as user name and password |
 | `-endpoint` | (AWS) | S3 endpoint URL for access key login |
 | `-region` | `us-east-1` | S3 region for access key login |

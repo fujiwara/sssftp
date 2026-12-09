@@ -37,7 +37,7 @@ func main() {
 
 type options struct {
 	listen         string
-	hostKey        string
+	hostKeys       []string
 	endpoint       string
 	region         string
 	pathStyle      bool
@@ -70,7 +70,13 @@ func parseOptions(args []string) (*options, error) {
 	var o options
 	fl := flag.NewFlagSet("sssftp", flag.ContinueOnError)
 	fl.StringVar(&o.listen, "listen", "127.0.0.1:2222", "address to listen on")
-	fl.StringVar(&o.hostKey, "host-key", "", "path to the SSH host private key; created if it does not exist. A temporary key is used if empty")
+	fl.Func("host-key", "path to the SSH host private key; created if it does not exist. Without the flag, a temporary key is used. Can be given more than once, for keys of different types that all exist", func(v string) error {
+		if v == "" {
+			return errors.New("empty path")
+		}
+		o.hostKeys = append(o.hostKeys, v)
+		return nil
+	})
 	fl.StringVar(&o.endpoint, "endpoint", "", "S3 endpoint URL for access key login (default: AWS)")
 	fl.StringVar(&o.region, "region", "us-east-1", "S3 region for access key login")
 	fl.BoolVar(&o.pathStyle, "path-style", true, "use path-style S3 addressing for access key login")
@@ -167,12 +173,12 @@ func run(ctx context.Context, args []string) error {
 	}
 	logger := slog.New(logHandler)
 
-	hostKey, err := loadHostKey(o.hostKey, logger)
+	hostKeys, err := loadHostKeys(o.hostKeys, logger)
 	if err != nil {
 		return err
 	}
 	srv := &sssftp.Server{
-		HostKeys:                 []ssh.Signer{hostKey},
+		HostKeys:                 hostKeys,
 		Logger:                   logger,
 		MaxConnections:           o.maxConns,
 		MaxConnectionsPerUser:    o.maxUserConns,
@@ -248,7 +254,7 @@ func run(ctx context.Context, args []string) error {
 	logger.Info("sssftp started",
 		"version", sssftp.Version,
 		"listen", l.Addr().String(),
-		"host_key_fingerprint", ssh.FingerprintSHA256(hostKey.PublicKey()),
+		"host_keys", hostKeyFingerprints(hostKeys),
 		"access_key_login", o.accessKeyLogin,
 		"public_key_login", o.users != "",
 		"proxy_protocol", o.proxyProtocol,
@@ -285,13 +291,61 @@ func orDisabled(d time.Duration) time.Duration {
 	return d
 }
 
+// loadHostKeys reads the host keys at paths. A single one is created if it
+// does not exist, and no path yields a key that lasts only for this
+// process. Several must all exist: keys created here are all of one type,
+// and a server has one key of a type.
+func loadHostKeys(paths []string, logger *slog.Logger) ([]ssh.Signer, error) {
+	if len(paths) <= 1 {
+		path := ""
+		if len(paths) == 1 {
+			path = paths[0]
+		}
+		key, err := loadHostKey(path, logger)
+		if err != nil {
+			return nil, err
+		}
+		return []ssh.Signer{key}, nil
+	}
+	keys := make([]ssh.Signer, 0, len(paths))
+	for _, path := range paths {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("host key %s does not exist: a key is created only if it is the only one", path)
+			}
+			return nil, err
+		}
+		key, err := ssh.ParsePrivateKey(b)
+		if err != nil {
+			return nil, fmt.Errorf("host key %s: %w", path, err)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+// hostKeyFingerprints describes keys for the log, each as its type and
+// its fingerprint, which is what a client shows of an unknown host key.
+func hostKeyFingerprints(keys []ssh.Signer) []string {
+	fps := make([]string, len(keys))
+	for i, key := range keys {
+		fps[i] = key.PublicKey().Type() + " " + ssh.FingerprintSHA256(key.PublicKey())
+	}
+	return fps
+}
+
 // loadHostKey reads the host key at path, creating it if it does not exist.
 // An empty path yields a key that lasts only for this process.
 func loadHostKey(path string, logger *slog.Logger) (ssh.Signer, error) {
 	if path != "" {
 		b, err := os.ReadFile(path)
 		if err == nil {
-			return ssh.ParsePrivateKey(b)
+			key, err := ssh.ParsePrivateKey(b)
+			if err != nil {
+				return nil, fmt.Errorf("host key %s: %w", path, err)
+			}
+			return key, nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err

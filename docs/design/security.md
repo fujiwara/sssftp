@@ -32,6 +32,8 @@ RSA keys keep working, with the SHA-2 signatures (`rsa-sha2-256`, `rsa-sha2-512`
 
 Host keys are the embedding program's, and each signs with those of its algorithms that are in `HostKeyAlgorithms`. That list is separate from `PublicKeyAuthAlgorithms`, which is about the keys of users only. The library would sign with `ssh-rsa` as well for an RSA host key, so by default an RSA host key signs with SHA-2 only. A host key left without any allowed algorithm is an error at start. The reference server generates an Ed25519 key, and with an RSA key given to it signs with SHA-2 only unless `-legacy-algorithms` is set.
 
+A server has one host key of a type, and can have keys of several types: two of one type are an error at start. The client is shown the key whose algorithm it asks for first, which for the common clients is the one they know. That is how a host key is replaced: the new one, of another type, is served beside the old one until clients know it, and the login events say which algorithm each client was shown. The reference server takes `-host-key` more than once for it. See [ADR 0043](../ADR/0043-host-keys-of-different-types-side-by-side.md).
+
 The library implements the strict key exchange extension against the Terrapin attack and uses it with clients that support it.
 
 ## Limits

@@ -371,3 +371,18 @@ func TestMaxSessions(t *testing.T) {
 		})
 	}
 }
+
+func TestTwoHostKeysOfOneType(t *testing.T) {
+	srv := &sssftp.Server{
+		HostKeys:              []ssh.Signer{newSigner(t), newSigner(t)},
+		PasswordAuthenticator: &countingAuthenticator{},
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := srv.Serve(t.Context(), l); err == nil || !strings.Contains(err.Error(), "more than one host key of type ssh-ed25519") {
+		t.Errorf("Serve returned %v, want an error about two host keys of a type", err)
+	}
+}
