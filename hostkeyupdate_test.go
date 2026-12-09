@@ -246,12 +246,20 @@ func TestHostKeyUpdateOpenSSH(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		exited := make(chan error, 1)
-		go func() { exited <- cmd.Wait() }()
-		defer func() {
+		// Closed when ssh has ended and its output has all been copied:
+		// stderr is not to be read before.
+		var waitErr error
+		exited := make(chan struct{})
+		go func() {
+			waitErr = cmd.Wait()
+			close(exited)
+		}()
+		stop := func() string {
 			cmd.Process.Kill()
 			<-exited
-		}()
+			return stderr.String()
+		}
+		defer stop()
 		deadline := time.After(20 * time.Second)
 		for {
 			got, err := os.ReadFile(knownHosts)
@@ -262,11 +270,10 @@ func TestHostKeyUpdateOpenSSH(t *testing.T) {
 				return string(got)
 			}
 			select {
-			case err := <-exited:
-				exited <- err
-				t.Fatalf("ssh ended before its known hosts had changed: %v\n%s", err, stderr.String())
+			case <-exited:
+				t.Fatalf("ssh ended before its known hosts had changed: %v\n%s", waitErr, stderr.String())
 			case <-deadline:
-				t.Fatalf("the known hosts of ssh did not change:\n%s\n%s", got, stderr.String())
+				t.Fatalf("the known hosts of ssh did not change:\n%s\n%s", got, stop())
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
