@@ -430,15 +430,13 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 		// No software version: it would tell an attacker what to look up.
 		ServerVersion: "SSH-2.0-sssftp",
 	}
-	types := make(map[string]bool, len(s.HostKeys))
-	for _, key := range s.HostKeys {
+	for i, key := range s.HostKeys {
 		// The SSH library would keep the last of them without a word,
 		// and the others would never be shown to a client.
 		keyType := key.PublicKey().Type()
-		if types[keyType] {
+		if slices.ContainsFunc(s.HostKeys[:i], func(other ssh.Signer) bool { return other.PublicKey().Type() == keyType }) {
 			return nil, fmt.Errorf("sssftp: more than one host key of type %s", keyType)
 		}
-		types[keyType] = true
 		key, err := restrictHostKey(key, algorithms.HostKeys)
 		if err != nil {
 			return nil, err

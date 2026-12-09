@@ -70,7 +70,7 @@ func parseOptions(args []string) (*options, error) {
 	var o options
 	fl := flag.NewFlagSet("sssftp", flag.ContinueOnError)
 	fl.StringVar(&o.listen, "listen", "127.0.0.1:2222", "address to listen on")
-	fl.Func("host-key", "path to the SSH host private key; created if it does not exist. A temporary key is used if empty. Can be given more than once, for keys of different types that all exist", func(v string) error {
+	fl.Func("host-key", "path to the SSH host private key; created if it does not exist. Without the flag, a temporary key is used. Can be given more than once, for keys of different types that all exist", func(v string) error {
 		if v == "" {
 			return errors.New("empty path")
 		}
