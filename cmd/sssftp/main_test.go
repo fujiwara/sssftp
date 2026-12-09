@@ -181,3 +181,12 @@ func TestLoadHostKeys(t *testing.T) {
 		}
 	})
 }
+
+func TestHostKeyUpdateFlag(t *testing.T) {
+	if o, err := parseOptions(nil); err != nil || !o.hostKeyUpdate {
+		t.Errorf("without the flag: %v, %v, want true", o.hostKeyUpdate, err)
+	}
+	if o, err := parseOptions([]string{"-host-key-update=false"}); err != nil || o.hostKeyUpdate {
+		t.Errorf("-host-key-update=false: %v, %v", o.hostKeyUpdate, err)
+	}
+}
