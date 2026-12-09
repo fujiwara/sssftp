@@ -47,6 +47,11 @@ type Event struct {
 	// "SSH-2.0-OpenSSH_9.6". It is set on login events, where it is
 	// known.
 	ClientVersion string
+	// HostKeyAlgorithm is the algorithm the server's host key signed the
+	// key exchange with, such as "ssh-ed25519" or "rsa-sha2-512": it
+	// tells which of the host keys the client was shown. It is set on
+	// the events of a login that authenticated.
+	HostKeyAlgorithm string
 	// Method is how the user authenticated or tried to: "publickey" or
 	// "password". It is set on login events.
 	Method string
@@ -86,6 +91,9 @@ func (h logEventHook) HandleEvent(ctx context.Context, ev *Event) {
 	}
 	if ev.ClientVersion != "" {
 		attrs = append(attrs, slog.String("client_version", ev.ClientVersion))
+	}
+	if ev.HostKeyAlgorithm != "" {
+		attrs = append(attrs, slog.String("host_key_algorithm", ev.HostKeyAlgorithm))
 	}
 	if ev.Method != "" {
 		attrs = append(attrs, slog.String("method", ev.Method))

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"fmt"
 	"io"
@@ -2957,11 +2958,60 @@ func TestEventsOfFailures(t *testing.T) {
 			if ev := evs[0]; ev.User != "alice" || ev.Method != "publickey" || ev.Err != nil {
 				t.Errorf("unexpected event: %+v", ev)
 			}
+			if got := evs[0].HostKeyAlgorithm; got != ssh.KeyAlgoED25519 {
+				t.Errorf("host key algorithm %q, want %q", got, ssh.KeyAlgoED25519)
+			}
 			return nil
 		})
 		if evs := env.events.byType(sssftp.EventLoginFailed); len(evs) != 0 {
 			t.Errorf("failed login events of a login that succeeded: %+v", evs)
 		}
+	})
+
+	t.Run("logins with either of two host keys", func(t *testing.T) {
+		rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := ssh.NewSignerFromKey(rsaKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := setup(t, func(srv *sssftp.Server) { srv.HostKeys = append(srv.HostKeys, second) })
+		// A client that knows one of the keys asks for its algorithms.
+		for _, c := range []struct {
+			key        ssh.PublicKey
+			algorithms []string
+			want       string
+		}{
+			{env.hostKey, []string{ssh.KeyAlgoED25519}, ssh.KeyAlgoED25519},
+			{second.PublicKey(), []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}, ssh.KeyAlgoRSASHA512},
+		} {
+			conn, err := ssh.Dial("tcp", env.addr, &ssh.ClientConfig{
+				User:              "alice",
+				Auth:              []ssh.AuthMethod{ssh.PublicKeys(env.userKey)},
+				HostKeyCallback:   ssh.FixedHostKey(c.key),
+				HostKeyAlgorithms: c.algorithms,
+				Timeout:           10 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("with the host key %s: %v", c.key.Type(), err)
+			}
+			conn.Close()
+		}
+		eventually(t, "the login events", func() error {
+			evs := env.events.byType(sssftp.EventLogin)
+			if len(evs) != 2 {
+				return fmt.Errorf("%d events", len(evs))
+			}
+			// in either order: the server records each login by itself
+			got := []string{evs[0].HostKeyAlgorithm, evs[1].HostKeyAlgorithm}
+			slices.Sort(got)
+			if want := []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoED25519}; !slices.Equal(got, want) {
+				t.Errorf("host key algorithms %q, want %q", got, want)
+			}
+			return nil
+		})
 	})
 
 	t.Run("a login past the limit of the user", func(t *testing.T) {
@@ -2983,6 +3033,9 @@ func TestEventsOfFailures(t *testing.T) {
 			ev := evs[0]
 			if ev.User != env.accessKey || ev.Method != "password" || !errors.Is(ev.Err, sssftp.ErrLimitExceeded) {
 				t.Errorf("unexpected event: %+v", ev)
+			}
+			if ev.HostKeyAlgorithm != ssh.KeyAlgoED25519 {
+				t.Errorf("host key algorithm %q, want %q", ev.HostKeyAlgorithm, ssh.KeyAlgoED25519)
 			}
 			return nil
 		})

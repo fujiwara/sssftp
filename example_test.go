@@ -85,6 +85,14 @@ func (a auditLog) HandleEvent(ctx context.Context, ev *sssftp.Event) {
 	if ev.Method != "" {
 		attrs = append(attrs, slog.String("method", ev.Method)) // of a login
 	}
+	if ev.ClientVersion != "" {
+		attrs = append(attrs, slog.String("client_version", ev.ClientVersion)) // of a login
+	}
+	if ev.HostKeyAlgorithm != "" {
+		// of a login: which host key the client was shown, to see who
+		// still uses a key that is being replaced
+		attrs = append(attrs, slog.String("host_key_algorithm", ev.HostKeyAlgorithm))
+	}
 	if ev.Path != "" {
 		attrs = append(attrs, slog.String("path", ev.Path))
 	}
