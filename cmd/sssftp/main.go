@@ -57,6 +57,7 @@ type options struct {
 	s3MaxIdle      int
 	s3Attempts     int
 	legacyAlgos    bool
+	hostKeyUpdate  bool
 	proxyProtocol  bool
 	proxyTrusted   []string
 	authFailures   int
@@ -96,6 +97,7 @@ func parseOptions(args []string) (*options, error) {
 	fl.DurationVar(&o.s3Stall, "s3-stall-timeout", sssftp.DefaultS3StallTimeout, "fail a call to S3 when no byte moves on its connection for this long; 0 means no check")
 	fl.IntVar(&o.s3Attempts, "s3-max-attempts", 0, "attempts of a call to S3 before it fails; 0 leaves it to the SDK, which makes three")
 	fl.IntVar(&o.s3MaxIdle, "s3-max-idle-conns", 0, "idle connections to a host of the storage service kept to be used again, over all SFTP connections; 0 means no limit")
+	fl.BoolVar(&o.hostKeyUpdate, "host-key-update", true, "tell clients that have logged in of all host keys, so that OpenSSH clients learn one that was added (their UpdateHostKeys option)")
 	fl.BoolVar(&o.legacyAlgos, "legacy-algorithms", false, "also offer SHA-1 algorithms for old clients: diffie-hellman-group14-sha1, hmac-sha1-96, and ssh-rsa signatures of public keys and of an RSA host key")
 	fl.BoolVar(&o.otel, "otel", false, "report metrics and traces with OpenTelemetry over OTLP/HTTP, configured by the OTEL_* environment variables")
 	var proxyTrusted string
@@ -179,6 +181,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	srv := &sssftp.Server{
 		HostKeys:                 hostKeys,
+		DisableHostKeyUpdate:     !o.hostKeyUpdate,
 		Logger:                   logger,
 		MaxConnections:           o.maxConns,
 		MaxConnectionsPerUser:    o.maxUserConns,

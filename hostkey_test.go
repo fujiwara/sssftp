@@ -12,7 +12,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func testEd25519Signer(t *testing.T) ssh.Signer {
+func testEd25519Signer(t testing.TB) ssh.Signer {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -25,7 +25,7 @@ func testEd25519Signer(t *testing.T) ssh.Signer {
 	return signer
 }
 
-func testRSASigner(t *testing.T) ssh.Signer {
+func testRSASigner(t testing.TB) ssh.Signer {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

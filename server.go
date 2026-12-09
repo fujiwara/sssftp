@@ -180,6 +180,18 @@ type Server struct {
 	MACs                    []string
 	HostKeyAlgorithms       []string
 	PublicKeyAuthAlgorithms []string
+	// DisableHostKeyUpdate stops the server from telling a client that
+	// has logged in of all its host keys, and from proving to it that it
+	// holds them.
+	//
+	// An OpenSSH client learns that way the host keys it has not seen,
+	// and forgets those the server no longer has (its UpdateHostKeys
+	// option): a key that is added to HostKeys reaches the users of such
+	// clients without anything for them to do. Other clients ignore what
+	// they are told, as they do with an OpenSSH server, and the few that
+	// an OpenSSH server knows to break on it are not told. Certificates
+	// in HostKeys are not named.
+	DisableHostKeyUpdate bool
 	// MaxAuthTries is the number of authentication attempts allowed on
 	// one connection. If zero, the default of the SSH library is used,
 	// which is 6, with a separate allowance for public keys that are
@@ -408,16 +420,19 @@ func (s *Server) uploadConfig() uploadConfig {
 	return cfg
 }
 
-func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
+// sshConfig returns the configuration of the SSH server, and the host
+// keys in it: each as it signs for clients, with the algorithms that are
+// allowed.
+func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, []ssh.Signer, error) {
 	if len(s.HostKeys) == 0 {
-		return nil, errors.New("sssftp: no host key")
+		return nil, nil, errors.New("sssftp: no host key")
 	}
 	if s.PublicKeyAuthenticator == nil && s.PasswordAuthenticator == nil {
-		return nil, errors.New("sssftp: no authenticator")
+		return nil, nil, errors.New("sssftp: no authenticator")
 	}
 	algorithms, err := s.algorithms()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg := &ssh.ServerConfig{
 		Config: ssh.Config{
@@ -430,18 +445,20 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 		// No software version: it would tell an attacker what to look up.
 		ServerVersion: "SSH-2.0-sssftp",
 	}
+	hostKeys := make([]ssh.Signer, 0, len(s.HostKeys))
 	for i, key := range s.HostKeys {
 		// The SSH library would keep the last of them without a word,
 		// and the others would never be shown to a client.
 		keyType := key.PublicKey().Type()
 		if slices.ContainsFunc(s.HostKeys[:i], func(other ssh.Signer) bool { return other.PublicKey().Type() == keyType }) {
-			return nil, fmt.Errorf("sssftp: more than one host key of type %s", keyType)
+			return nil, nil, fmt.Errorf("sssftp: more than one host key of type %s", keyType)
 		}
 		key, err := restrictHostKey(key, algorithms.HostKeys)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		cfg.AddHostKey(key)
+		hostKeys = append(hostKeys, key)
 	}
 	if auth := s.PublicKeyAuthenticator; auth != nil {
 		cfg.PublicKeyCallback = func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -479,7 +496,7 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 			return &ssh.Permissions{ExtraData: map[any]any{sessionKey{}: sess}}, nil
 		}
 	}
-	return cfg, nil
+	return cfg, hostKeys, nil
 }
 
 // Serve accepts connections on l until ctx is canceled, Shutdown is
@@ -492,7 +509,7 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, error) {
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	// Each connection gets a configuration of its own; this one is made
 	// to report a misconfigured Server before listening.
-	if _, err := s.sshConfig(ctx); err != nil {
+	if _, _, err := s.sshConfig(ctx); err != nil {
 		return err
 	}
 	removeListener, ok := s.shutdown.addListener(l)
@@ -612,7 +629,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	// behalf, before NewServerConn returns.
 	var user, loginMethod string
 	var publicKeyTried bool
-	cfg, err := s.sshConfig(handshakeCtx)
+	cfg, hostKeys, err := s.sshConfig(handshakeCtx)
 	if err != nil {
 		logger.ErrorContext(ctx, "invalid server configuration", "error", err)
 		return
@@ -788,7 +805,11 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		go closeWhenIdle(ctx, logger.With("user", user), nc, h.act, timeout)
 	}
 
-	go ssh.DiscardRequests(reqs)
+	if s.DisableHostKeyUpdate {
+		go ssh.DiscardRequests(reqs)
+	} else {
+		go serveHostKeyUpdate(ctx, logger.With("user", user), conn, reqs, plainHostKeys(hostKeys), hostKeyAlgorithm)
+	}
 	maxSessions := s.MaxSessions
 	if maxSessions <= 0 {
 		maxSessions = DefaultMaxSessions

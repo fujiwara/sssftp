@@ -34,6 +34,8 @@ Host keys are the embedding program's, and each signs with those of its algorith
 
 A server has one host key of a type, and can have keys of several types: two of one type are an error at start. The client is shown the key whose algorithm it asks for first, which for the common clients is the one they know. That is how a host key is replaced: the new one, of another type, is served beside the old one until clients know it, and the login events say which algorithm each client was shown. The reference server takes `-host-key` more than once for it. See [ADR 0043](../ADR/0043-host-keys-of-different-types-side-by-side.md).
 
+A client that has logged in is told of all the host keys, with the request `hostkeys-00@openssh.com`, and can ask for proof that the server holds them (`hostkeys-prove-00@openssh.com`): a signature by each over the name of the request, the session identifier and the key. An OpenSSH client adds the proven keys it did not know to its known hosts and removes those the server no longer names, so a key that is added reaches its users by itself. The server signs for its own keys only, for no more keys in a request than it has, and one request of a connection at a time; an RSA key signs as the key exchange was signed if that was by an RSA key, and else with `rsa-sha2-512` if `HostKeyAlgorithms` allows it. Certificates are not named. Clients that an OpenSSH server does not tell, because they break on it, are not told. `Server.DisableHostKeyUpdate`, or `-host-key-update=false`, turns it off. See [ADR 0044](../ADR/0044-tell-clients-of-all-host-keys.md).
+
 The library implements the strict key exchange extension against the Terrapin attack and uses it with clients that support it.
 
 ## Limits
