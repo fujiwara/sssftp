@@ -26,19 +26,16 @@ const (
 
 // serveHostKeyUpdate tells the client of conn, which has logged in, of
 // keys, the host keys of the server, and answers its requests to prove
-// that the server holds them. Every other global request is refused, as
-// one that is not known. It returns when the connection has ended.
-func serveHostKeyUpdate(ctx context.Context, logger *slog.Logger, conn *ssh.ServerConn, reqs <-chan *ssh.Request, keys []ssh.Signer) {
+// that the server holds them. kexAlgorithm is the host key algorithm of
+// the key exchange. Every other global request is refused, as one that is
+// not known. It returns when the connection has ended.
+func serveHostKeyUpdate(ctx context.Context, logger *slog.Logger, conn *ssh.ServerConn, reqs <-chan *ssh.Request, keys []ssh.Signer, kexAlgorithm string) {
 	if len(keys) > 0 && !breaksOnHostKeys(string(conn.ClientVersion())) {
 		// No reply is asked for: a client that does not know the request
 		// ignores it.
 		if _, _, err := conn.SendRequest(hostKeysRequest, false, hostKeysPayload(keys)); err != nil {
 			logger.DebugContext(ctx, "failed to tell the client of the host keys", "error", err)
 		}
-	}
-	var kexAlgorithm string
-	if meta, ok := conn.Conn.(ssh.AlgorithmsConnMetadata); ok {
-		kexAlgorithm = meta.Algorithms().HostKey
 	}
 	// One request at a time, so a client has one signature made at once.
 	for req := range reqs {

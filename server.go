@@ -808,7 +808,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	if s.DisableHostKeyUpdate {
 		go ssh.DiscardRequests(reqs)
 	} else {
-		go serveHostKeyUpdate(ctx, logger.With("user", user), conn, reqs, plainHostKeys(hostKeys))
+		go serveHostKeyUpdate(ctx, logger.With("user", user), conn, reqs, plainHostKeys(hostKeys), hostKeyAlgorithm)
 	}
 	maxSessions := s.MaxSessions
 	if maxSessions <= 0 {
