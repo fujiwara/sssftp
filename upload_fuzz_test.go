@@ -684,3 +684,9 @@ func TestUploaderRandomScenarios(t *testing.T) {
 		}
 	}
 }
+
+// HeadObject is asked only after a completion that was answered
+// NoSuchUpload, which this storage service does not do.
+func (a *strictUploadAPI) HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	return nil, errors.New("HeadObject was not expected")
+}

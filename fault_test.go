@@ -195,6 +195,9 @@ func TestS3FaultThatIsRetried(t *testing.T) {
 		{s3fault.UploadPart, 1, s3fault.TruncateRequestBody(100000)},
 		{s3fault.UploadPart, 2, s3fault.SlowDown},
 		{s3fault.CompleteMultipartUpload, 1, s3fault.ConnError},
+		// The second completion is answered as the first by some
+		// storage services, and with NoSuchUpload by others.
+		{s3fault.CompleteMultipartUpload, 1, s3fault.LostReply},
 		{s3fault.CompleteMultipartUpload, 1, errorIn200},
 	} {
 		run("multipart upload", f, upload(multipart))
@@ -512,4 +515,127 @@ func TestS3FaultTimeoutOfACallThatSucceeded(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// noSuchUpload is what a storage service answers when a multipart upload
+// is not there.
+var noSuchUpload = s3fault.Status(http.StatusNotFound, "NoSuchUpload", "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed.")
+
+// completionHooks are what happens to the completions of a multipart
+// upload in TestS3FaultCompletionAnsweredNoSuchUpload.
+var completionHooks = []struct {
+	name string
+	// done says whether the storage service has completed the upload.
+	done bool
+	hook func() func(s3fault.Request) s3fault.Fault
+}{
+	// The storage service completes the upload, its answer is lost, and
+	// it answers the request that the SDK sends again with NoSuchUpload,
+	// whatever the storage service of the test would answer.
+	{"after it was completed", true, func() func(s3fault.Request) s3fault.Fault {
+		sent := false
+		return func(r s3fault.Request) s3fault.Fault {
+			switch {
+			case r.Op != s3fault.CompleteMultipartUpload:
+				return s3fault.Pass
+			case !sent:
+				sent = true
+				return s3fault.LostReply
+			}
+			return noSuchUpload
+		}
+	}},
+	// The upload is gone, and was not completed.
+	{"without a completion", false, func() func(s3fault.Request) s3fault.Fault {
+		return always(s3fault.CompleteMultipartUpload, noSuchUpload)
+	}},
+}
+
+// A completion that is answered NoSuchUpload has succeeded if the object
+// of the upload is there: the storage service had completed it, and the
+// answer to that was lost. It has failed if the object is not there, or is
+// another one.
+func TestS3FaultCompletionAnsweredNoSuchUpload(t *testing.T) {
+	for _, tc := range completionHooks {
+		t.Run("an upload, "+tc.name, func(t *testing.T) {
+			env, faults := setupFaults(t)
+			c := env.client(t)
+			old := []byte("what was there before")
+			env.putObject(t, "file.bin", old)
+			data := randomData(t, sssftp.DefaultPartSize+1000)
+			faults.SetHook(tc.hook())
+
+			f, err := c.Create(env.path("file.bin"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.ReadFrom(bytes.NewReader(data)); err != nil {
+				t.Fatal(err)
+			}
+			err = f.Close()
+			want := old
+			if tc.done {
+				want = data
+				if err != nil {
+					t.Errorf("close: %v", err)
+				}
+			} else {
+				// not "no such file": it is not the file that is missing
+				wantStatus(t, "close", err, sftp.ErrSSHFxFailure)
+			}
+			if !bytes.Equal(env.object(t, "file.bin"), want) {
+				t.Error("the object is not what it has to be")
+			}
+			if n := env.multipartUploads(t); n != 0 {
+				t.Errorf("%d multipart uploads are left in progress", n)
+			}
+			eventually(t, "the write event", func() error {
+				evs := env.events.find(sssftp.EventWrite, env.path("file.bin"))
+				if len(evs) == 0 {
+					return errors.New("none")
+				}
+				if failed := evs[len(evs)-1].Err != nil; failed == tc.done {
+					t.Errorf("the write event has an error: %v", failed)
+				}
+				return nil
+			})
+		})
+
+		t.Run("a copy in parts, "+tc.name, func(t *testing.T) {
+			const part = 5 * 1024 * 1024
+			t.Cleanup(sssftp.SetCopySizes(part, part))
+			env, faults := setupFaults(t, func(srv *sssftp.Server) { srv.MaxRenameSize = 3 * part })
+			c := env.client(t)
+			data := randomData(t, 2*part+1)
+			env.putObject(t, "old.bin", data)
+			faults.SetHook(tc.hook())
+
+			err := c.Rename(env.path("old.bin"), env.path("new.bin"))
+			if tc.done {
+				if err != nil {
+					t.Errorf("rename: %v", err)
+				}
+				if env.objectExists(t, "old.bin") {
+					t.Error("the source is still there")
+				}
+				if !bytes.Equal(env.object(t, "new.bin"), data) {
+					t.Error("the destination is not the source")
+				}
+			} else {
+				wantStatus(t, "rename", err, sftp.ErrSSHFxFailure)
+				if !bytes.Equal(env.object(t, "old.bin"), data) {
+					t.Error("the source is not what it was")
+				}
+				if env.objectExists(t, "new.bin") {
+					t.Error("the destination was written")
+				}
+			}
+			if n := faults.Count(s3fault.UploadPartCopy); n != 3 {
+				t.Errorf("%d parts were copied, want 3", n)
+			}
+			if n := env.multipartUploads(t); n != 0 {
+				t.Errorf("%d multipart uploads are left in progress", n)
+			}
+		})
+	}
 }

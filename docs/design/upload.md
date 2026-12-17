@@ -93,5 +93,6 @@ A rename or a removal of a file that the same connection still has open for writ
 - The object appears, or replaces the previous one, only when Close succeeds. Until then readers see the old state.
 - The exception is stat on the connection that is writing the file: it reports the file with the size received so far, because clients such as sshfs stat a file right after creating it. See [ADR 0016](../ADR/0016-stat-of-a-file-being-written.md).
 - If the connection drops, or any write or part upload fails, the multipart upload is aborted. No partial object is left.
+- A completion that the storage service answers with `NoSuchUpload` is not taken for a failure at once. That is also the answer to a completion it has carried out before, when the first answer was lost and the SDK asked again; AWS S3 repeats its answer, others do not. The gateway then looks at the object: with the size that was uploaded and the ETag that these parts make, the upload is stored. See [ADR 0046](../ADR/0046-completion-answered-nosuchupload.md).
 - A dropped connection is told apart from a normal close by the SFTP library, which reports a transfer error to the open file before closing it.
 - An abort can itself fail (for example when the gateway process is killed). Operators should set a lifecycle rule on the storage service that removes incomplete multipart uploads.
