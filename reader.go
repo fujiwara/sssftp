@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/pkg/sftp"
 )
 
@@ -77,6 +78,10 @@ type reader struct {
 	bucket string
 	key    string
 	size   int64
+	// etag, if set, is the ETag of the object whose size is size. Every
+	// stream is asked for on the condition that the object still has it,
+	// so that a download is of one object: see open.
+	etag *string
 	// onClose is called once with the number of bytes served, the number
 	// of streams that took, and the first error a read failed with.
 	onClose func(read int64, streams int, err error)
@@ -179,19 +184,39 @@ func (r *reader) TransferError(err error) {
 // restart opens a new stream at off and drops what is buffered.
 func (r *reader) restart(off int64) error {
 	r.reset()
-	r.streams++
-	out, err := r.client.GetObject(r.ctx, &s3.GetObjectInput{
-		Bucket: &r.bucket,
-		Key:    &r.key,
-		Range:  new(fmt.Sprintf("bytes=%d-", off)),
-	})
+	body, err := r.open(off)
 	if err != nil {
-		return sftpError(err)
+		return err
 	}
-	r.body = out.Body
+	r.body = body
 	r.bufStart = off
 	r.streamStart = off
 	return nil
+}
+
+// open asks for a stream of the object from off on.
+//
+// The size of the object was read when the file was opened, and a
+// download can take several streams. An object that is replaced meanwhile
+// would give the client bytes of two objects, cut or padded to the size of
+// the first, and no error. So a stream is asked for on the condition that
+// the object is still the one whose size was read, and the read fails if
+// it is not.
+func (r *reader) open(off int64) (io.ReadCloser, error) {
+	r.streams++
+	out, err := r.client.GetObject(r.ctx, &s3.GetObjectInput{
+		Bucket:  &r.bucket,
+		Key:     &r.key,
+		Range:   new(fmt.Sprintf("bytes=%d-", off)),
+		IfMatch: r.etag,
+	})
+	if err != nil {
+		if ae, ok := errors.AsType[smithy.APIError](err); ok && ae.ErrorCode() == "PreconditionFailed" {
+			return nil, &storageError{msg: "the file was replaced while it was read", cause: err}
+		}
+		return nil, sftpError(err)
+	}
+	return out.Body, nil
 }
 
 // streamRetries is how many new streams one read opens in place of a
@@ -237,16 +262,11 @@ func (r *reader) brokenStream(err error) bool {
 func (r *reader) resume() error {
 	r.body.Close()
 	r.body = nil
-	r.streams++
-	out, err := r.client.GetObject(r.ctx, &s3.GetObjectInput{
-		Bucket: &r.bucket,
-		Key:    &r.key,
-		Range:  new(fmt.Sprintf("bytes=%d-", r.bufStart+int64(r.held))),
-	})
+	body, err := r.open(r.bufStart + int64(r.held))
 	if err != nil {
-		return sftpError(err)
+		return err
 	}
-	r.body = out.Body
+	r.body = body
 	return nil
 }
 

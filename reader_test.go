@@ -8,10 +8,12 @@ import (
 	"io"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/pkg/sftp"
 )
 
@@ -445,6 +447,8 @@ type breakingAPI struct {
 	breakErr   error
 	breaks     int
 	ranges     []int // the offsets asked for
+	// conditions are the ETags the streams were asked for with.
+	conditions []string
 	// onBreak, if set, is called when a stream breaks.
 	onBreak func()
 }
@@ -455,6 +459,7 @@ func (a *breakingAPI) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...f
 		return nil, err
 	}
 	a.ranges = append(a.ranges, off)
+	a.conditions = append(a.conditions, aws.ToString(in.IfMatch))
 	body := io.Reader(bytes.NewReader(a.data[off:]))
 	if a.breaks > 0 {
 		a.breaks--
@@ -569,4 +574,69 @@ func TestReaderResumesABrokenStream(t *testing.T) {
 			t.Errorf("read %d bytes with %d streams, %v", len(got), streams, err)
 		}
 	})
+}
+
+// replacedAPI answers every GetObject as a storage service does whose
+// object is not the one of the condition any more.
+type replacedAPI struct{ gets int }
+
+func (a *replacedAPI) GetObject(context.Context, *s3.GetObjectInput, ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	a.gets++
+	return nil, &smithy.GenericAPIError{Code: "PreconditionFailed", Message: "At least one of the pre-conditions you specified did not hold"}
+}
+
+// Every stream of a download is asked for on the condition that the
+// object is the one whose size was read: the first, one for a read that is
+// out of order, and one in place of a stream that broke.
+func TestReaderAsksForTheObjectItOpened(t *testing.T) {
+	const size, chunk = 12 << 20, 32 * 1024
+	api := &breakingAPI{data: randomBytes(t, size), breakAfter: 100000, breakErr: errors.New("connection reset by peer"), breaks: 1}
+	r := newReader(t.Context(), api, "bucket", "key", size, nil)
+	r.etag = new(`"etag-1"`)
+	p := make([]byte, chunk)
+	// in order across the break, far ahead, and back to the start
+	for _, off := range []int64{0, chunk, 2 * chunk, 3 * chunk, 10 << 20, 0} {
+		if _, err := r.ReadAt(p, off); err != nil {
+			t.Fatalf("read at %d: %v", off, err)
+		}
+	}
+	r.Close()
+	if len(api.conditions) != 4 {
+		t.Errorf("%d streams at %v, want 4", len(api.conditions), api.ranges)
+	}
+	for i, etag := range api.conditions {
+		if etag != `"etag-1"` {
+			t.Errorf("stream %d at %d was asked for with the condition %q", i, api.ranges[i], etag)
+		}
+	}
+
+	// Without an ETag there is no condition.
+	api = &breakingAPI{data: randomBytes(t, chunk)}
+	r = newReader(t.Context(), api, "bucket", "key", chunk, nil)
+	if _, err := r.ReadAt(p, 0); err != nil && err != io.EOF {
+		t.Fatal(err)
+	}
+	r.Close()
+	if len(api.conditions) != 1 || api.conditions[0] != "" {
+		t.Errorf("conditions %q of a download without an ETag", api.conditions)
+	}
+}
+
+// A read of an object that was replaced fails, and says so.
+func TestReaderOfAnObjectThatWasReplaced(t *testing.T) {
+	api := &replacedAPI{}
+	var closedErr error
+	r := newReader(t.Context(), api, "bucket", "key", 1000, func(_ int64, _ int, err error) { closedErr = err })
+	r.etag = new(`"etag-1"`)
+	n, err := r.ReadAt(make([]byte, 100), 0)
+	if n != 0 || !errors.Is(err, sftp.ErrSSHFxFailure) || err.Error() != "the file was replaced while it was read: failure" {
+		t.Errorf("read %d bytes, %v", n, err)
+	}
+	r.Close()
+	if closedErr == nil || !strings.Contains(withCause(closedErr).Error(), "PreconditionFailed") {
+		t.Errorf("the download ended with %v", closedErr)
+	}
+	if api.gets != 1 {
+		t.Errorf("%d streams were asked for, want 1", api.gets)
+	}
 }

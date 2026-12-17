@@ -803,3 +803,78 @@ func TestS3FaultAtLogin(t *testing.T) {
 		}
 	})
 }
+
+// A download is of the object that was there when the file was opened. If
+// the object is replaced, a read that needs a new stream fails: the client
+// must not get bytes of two objects.
+func TestDownloadOfAFileThatIsReplaced(t *testing.T) {
+	const size = 300000
+	t.Run("before the first read", func(t *testing.T) {
+		t.Parallel()
+		env, _ := setupFaults(t)
+		c := env.client(t)
+		env.putObject(t, "file.bin", randomData(t, size))
+		f, err := c.Open(env.path("file.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		env.putObject(t, "file.bin", randomData(t, size))
+		got, err := io.ReadAll(f)
+		wantStatus(t, "a read of a file that was replaced", err, sftp.ErrSSHFxFailure)
+		if err != nil && !strings.Contains(err.Error(), "the file was replaced while it was read") {
+			t.Errorf("the client was told %v", err)
+		}
+		if len(got) != 0 {
+			t.Errorf("%d bytes were read", len(got))
+		}
+	})
+	t.Run("before a stream that takes the place of one that broke", func(t *testing.T) {
+		t.Parallel()
+		env, faults := setupFaults(t)
+		c := env.client(t)
+		old := randomData(t, size)
+		env.putObject(t, "file.bin", old)
+		faults.FailNext(s3fault.GetObject, 1, s3fault.TruncateBody(100000))
+		f, err := c.Open(env.path("file.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		start := make([]byte, 50000)
+		if _, err := io.ReadFull(f, start); err != nil {
+			t.Fatal(err)
+		}
+		env.putObject(t, "file.bin", randomData(t, size))
+		rest, err := io.ReadAll(f)
+		wantStatus(t, "a read of a file that was replaced", err, sftp.ErrSSHFxFailure)
+		// what was read is of the first object, as far as it goes
+		if got := append(start, rest...); len(got) >= size || !bytes.Equal(got, old[:len(got)]) {
+			t.Errorf("%d bytes were read that are not the start of the object that was opened", len(got))
+		}
+		if n := faults.Count(s3fault.GetObject); n != 2 {
+			t.Errorf("%d streams were asked for, want 2", n)
+		}
+	})
+	// A file that is not replaced is read with the condition as without.
+	t.Run("not at all", func(t *testing.T) {
+		t.Parallel()
+		env, faults := setupFaults(t)
+		c := env.client(t)
+		data := randomData(t, size)
+		env.putObject(t, "file.bin", data)
+		var conditional atomic.Int32
+		faults.SetHook(func(r s3fault.Request) s3fault.Fault {
+			if r.Op == s3fault.GetObject && r.Conditional {
+				conditional.Add(1)
+			}
+			return s3fault.Pass
+		})
+		if !bytes.Equal(getFile(t, c, env.path("file.bin")), data) {
+			t.Error("the download is not the object")
+		}
+		if n, all := conditional.Load(), faults.Count(s3fault.GetObject); n == 0 || int(n) != all {
+			t.Errorf("%d of %d streams were asked for with a condition", n, all)
+		}
+	})
+}

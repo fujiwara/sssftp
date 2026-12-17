@@ -306,6 +306,7 @@ func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(Oper
 		closed()
 	})
 	r.act = h.act
+	r.etag = head.ETag
 	return r, nil
 }
 
