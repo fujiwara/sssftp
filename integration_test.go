@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,6 +153,10 @@ func newSigner(t *testing.T) ssh.Signer {
 	return signer
 }
 
+// buckets counts the test buckets, for their names: tests that run in
+// parallel can ask for one in the same nanosecond of the clock.
+var buckets atomic.Int64
+
 // setup starts a server in front of a new test bucket. configure, if
 // given, changes the server before it starts.
 func setup(t *testing.T, configure ...func(*sssftp.Server)) *testEnv {
@@ -164,7 +169,7 @@ func setup(t *testing.T, configure ...func(*sssftp.Server)) *testEnv {
 		accessKey: os.Getenv(envAccessKey),
 		secretKey: os.Getenv(envSecretKey),
 		userKey:   newSigner(t),
-		bucket:    fmt.Sprintf("sssftp-test-%d", time.Now().UnixNano()),
+		bucket:    fmt.Sprintf("sssftp-test-%d-%d", time.Now().UnixNano(), buckets.Add(1)),
 		events:    &eventRecorder{},
 	}
 	region := os.Getenv(envRegion)
@@ -215,6 +220,11 @@ func setup(t *testing.T, configure ...func(*sssftp.Server)) *testEnv {
 	}
 	for _, fn := range configure {
 		fn(srv)
+	}
+	// A test that sets up the S3 client itself is left alone: it may count
+	// on what its own client does.
+	if fault := os.Getenv(envFault); fault != "" && srv.ConfigureS3 == nil {
+		failFirstAttempts(t, srv, fault)
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

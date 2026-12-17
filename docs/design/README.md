@@ -15,7 +15,7 @@ sssftp is a library. A service operator embeds it in their own server binary and
 | [upload.md](upload.md) | Writes: in-memory reordering and streaming multipart upload |
 | [security.md](security.md) | What is exposed, SSH algorithms, limits, what is logged, what the deployment must do |
 | [observability.md](observability.md) | Logs, audit events, metrics and traces |
-| [testing.md](testing.md) | Local verification and integration tests |
+| [testing.md](testing.md) | The layers of tests, fault tests, local verification and integration tests |
 
 Decisions and their reasons are recorded in [../ADR/](../ADR/).
 

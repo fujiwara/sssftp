@@ -173,6 +173,7 @@ OpenSSH (`sftp`, `scp`), rclone, lftp, curl, Paramiko, PuTTY (`psftp`), sshfs an
 $ make test              # unit tests
 $ make test-integration  # starts versitygw and runs all tests
 $ make test-integration-s3rp   # the same against s3rp
+$ SSSFTP_TEST_S3_FAULT=conn-error make test-integration   # with every call to S3 failing once
 $ ./clients/run.sh       # runs real SFTP clients against sssftp
 $ ./bench/run.sh         # load test: throughput and memory under many transfers
 ```
