@@ -47,3 +47,10 @@ jobs:
           SSSFTP_TEST_S3_FAULT: conn-error
         run: |
           make test-integration
+
+      # every call is carried out, its answer is lost, and it is made again
+      - name: Test with lost answers (s3rp)
+        env:
+          SSSFTP_TEST_S3_FAULT: lost-reply
+        run: |
+          make test-integration-s3rp

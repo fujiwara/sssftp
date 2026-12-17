@@ -200,7 +200,7 @@ Worth an alert: operations with the outcome `limit_exceeded` (a limit is too low
 
 ## On the storage service
 
-- **Expire incomplete multipart uploads** with a lifecycle rule. The gateway aborts an upload whose connection is lost, but a process that is killed cannot, and the parts it had sent stay and are charged for.
+- **Expire incomplete multipart uploads** with a lifecycle rule. The gateway aborts an upload whose connection is lost, but a process that is killed cannot, and the parts it had sent stay and are charged for. An upload without parts can also be left when the answer of the storage service to the start of an upload is lost on its way: the request is sent again and starts a second upload, and the gateway never learns of the first.
 - **Scope the credentials.** They are the only access control there is.
 - **Timeouts.** A call to S3 that is answered at once (head, list, delete, and the start and the abort of a multipart upload) is given 30 seconds (`S3Timeout`). Calls that carry data or take as long as the object is large have no such bound: reads, the upload of parts, the completion of a multipart upload, and the copy behind a rename. What ends those when they hang is `S3StallTimeout`, which fails a call when no byte has moved on its connection for 5 minutes. A storage service that takes longer than that to complete a large multipart upload or a copy in silence needs a longer one.
 - **An HTTP client of your own removes the stall timeout.** It is built into the HTTP client the library makes. If `ConfigureS3` sets another, nothing ends a stalled transfer unless that client does: give it an equivalent, a deadline on reads and writes of its connections that is renewed while bytes move.

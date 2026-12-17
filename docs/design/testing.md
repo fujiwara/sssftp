@@ -49,6 +49,7 @@ The scenario tests fail the calls of a fake S3 client, which answers once. What 
   | `TestS3FaultOfUpload` | An upload the storage service does not take fails at the client and leaves no object and no multipart upload, and the file that was there as it was |
   | `TestS3FaultHangingPart` | A part that is never answered ends with the connection, and the upload is aborted |
   | `TestS3FaultCompletionAnsweredNoSuchUpload` | A completion that is answered `NoSuchUpload` has succeeded if the object of the upload is there, and failed if it is not, for an upload and for a copy in parts |
+| `TestS3FaultLostAnswerOfCreateMultipartUpload` | The start of a multipart upload whose answer is lost leaves an upload without parts, and nothing else: the file is stored |
 | `TestS3FaultOfDownload` | A stream that breaks fails the read with nothing wrong delivered; reading on opens a new stream |
   | `TestS3FaultOfListing` | A listing whose answer is cut off fails, and is not a shorter listing |
   | `TestS3FaultOfRename` | A copy that fails changes nothing; a delete that fails leaves both files and is reported |
@@ -60,7 +61,7 @@ The scenario tests fail the calls of a fake S3 client, which answers once. What 
   |---|---|---|
   | `conn-error` | does not reach the storage service | Passes. Runs in CI |
   | `slow-down` | is answered `503 SlowDown` | Passes. Takes minutes, for the waits between attempts |
-  | `lost-reply` | is carried out, and its answer is lost: every call is made twice | Fails, for [#89](https://github.com/fujiwara/sssftp/issues/89) |
+  | `lost-reply` | is carried out, and its answer is lost: every call is made twice. The start of a multipart upload is the exception and does not reach the storage service, since the upload it would leave is accepted ([ADR 0047](../ADR/0047-upload-left-by-a-lost-answer.md)) | Passes. Runs in CI, against s3rp, which answers a repeated request least like AWS S3 |
 
   ```console
   $ SSSFTP_TEST_S3_FAULT=lost-reply make test-integration-s3rp
@@ -131,7 +132,7 @@ How to run it and how to add a client is in [clients/README.md](../../clients/RE
 
 | Workflow | When | What |
 |---|---|---|
-| `test` | every push and pull request | Unit and integration tests against versitygw and against s3rp, and once more against versitygw with the first attempt of every call to the storage service failing, on each supported Go version |
+| `test` | every push and pull request | Unit and integration tests against versitygw and against s3rp, and once more against each with the first attempt of every call to the storage service failing (the request lost against versitygw, the answer lost against s3rp), on each supported Go version |
 | `clients` | weekly, on demand, and on pull requests that touch `clients/` | The client compatibility run, once per backend |
 | `clients-bump` | weekly and on demand | Bumps the pinned versions of the clients and the backends, as one pull request for a person to approve and merge |
 

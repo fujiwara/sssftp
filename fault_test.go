@@ -32,7 +32,7 @@ var firstAttemptFaults = map[string]s3fault.Fault{
 	// the storage service throttles
 	"slow-down": s3fault.SlowDown,
 	// the storage service does what is asked, and its answer is lost:
-	// every call is made twice
+	// every call is made twice, but for the start of a multipart upload
 	"lost-reply": s3fault.LostReply,
 }
 
@@ -74,10 +74,18 @@ func failFirstAttempts(t *testing.T, srv *sssftp.Server, name string) {
 	}
 	faults := injectFaults(srv)
 	faults.SetHook(func(r s3fault.Request) s3fault.Fault {
-		if r.Attempt == 1 {
-			return fault
+		switch {
+		case r.Attempt != 1:
+			return s3fault.Pass
+		case name == "lost-reply" && r.Op == s3fault.CreateMultipartUpload:
+			// The answer to the start of a multipart upload is not
+			// lost: the second start would leave the upload of the
+			// first, which is accepted and which tests that count the
+			// uploads left would fail for. See
+			// TestS3FaultLostAnswerOfCreateMultipartUpload.
+			return s3fault.ConnError
 		}
-		return s3fault.Pass
+		return fault
 	})
 }
 
@@ -637,5 +645,43 @@ func TestS3FaultCompletionAnsweredNoSuchUpload(t *testing.T) {
 				t.Errorf("%d multipart uploads are left in progress", n)
 			}
 		})
+	}
+}
+
+// When the answer to the start of a multipart upload is lost, the SDK
+// starts a second one, and the first is left: nobody knows its ID. The
+// upload of the file is not affected, and what is left has no parts. A
+// lifecycle rule of the storage service is what removes it.
+func TestS3FaultLostAnswerOfCreateMultipartUpload(t *testing.T) {
+	env, faults := setupFaults(t)
+	c := env.client(t)
+	data := randomData(t, sssftp.DefaultPartSize+1000)
+	faults.FailNext(s3fault.CreateMultipartUpload, 1, s3fault.LostReply)
+	putFile(t, c, env.path("file.bin"), data)
+	if !bytes.Equal(env.object(t, "file.bin"), data) {
+		t.Error("the object is not what was uploaded")
+	}
+	if n := faults.Count(s3fault.CreateMultipartUpload); n != 2 {
+		t.Errorf("%d starts of a multipart upload, want 2", n)
+	}
+
+	out, err := env.s3.ListMultipartUploads(t.Context(), &s3.ListMultipartUploadsInput{Bucket: &env.bucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Uploads) != 1 {
+		t.Fatalf("%d multipart uploads are left, want the one of the lost answer", len(out.Uploads))
+	}
+	left := out.Uploads[0]
+	parts, err := env.s3.ListParts(t.Context(), &s3.ListPartsInput{Bucket: &env.bucket, Key: left.Key, UploadId: left.UploadId})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parts.Parts) != 0 {
+		t.Errorf("the upload that is left has %d parts", len(parts.Parts))
+	}
+	// The bucket of a test is removed with nothing in it.
+	if _, err := env.s3.AbortMultipartUpload(t.Context(), &s3.AbortMultipartUploadInput{Bucket: &env.bucket, Key: left.Key, UploadId: left.UploadId}); err != nil {
+		t.Error(err)
 	}
 }
