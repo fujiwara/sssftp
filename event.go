@@ -63,7 +63,10 @@ type Event struct {
 	Bytes int64
 	// Err is the error of a failed operation, or nil. A read or a write
 	// has one when the file could not be opened, and when the transfer
-	// failed or was cut off.
+	// failed or was cut off. When a call to the storage service failed,
+	// it also says what the storage service or the connection to it
+	// said, which the client is not told: it can name the endpoint of
+	// the storage service.
 	Err error
 }
 

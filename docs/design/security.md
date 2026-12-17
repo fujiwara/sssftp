@@ -15,6 +15,8 @@ One TCP port that speaks SSH. After authentication, only session channels are ac
 
 The server identifies itself as `SSH-2.0-sssftp`, without a version, and sends no banner.
 
+A request that fails because a call to the storage service did is answered with a fixed text: the code of the S3 error, that the storage service did not answer in time, or that the request to it failed. What the storage service or the connection to it said, which can name its endpoint and address, goes to the events, the observer and the log, not to the client. See [ADR 0048](../ADR/0048-short-errors-for-clients.md).
+
 ## Algorithms
 
 The gateway offers what `golang.org/x/crypto/ssh` supports and does not list as insecure (`ssh.SupportedAlgorithms`). That is narrower than the library's own default, which still offers a few SHA-1 algorithms:
@@ -97,6 +99,7 @@ SFTP paths are cleaned before they are resolved to a bucket and key, so `..` can
 - At debug level, every SFTP request is logged with its path.
 - Traces carry the user name and the path of each operation.
 - Errors of the storage service are logged at debug level when a handshake fails. They can name the access key ID and the endpoint.
+- The event of an operation that failed for a call to the storage service carries what the storage service said, with its request ID, and what the connection to it said. That can name the endpoint as well.
 
 ## What the deployment must do
 

@@ -7,6 +7,7 @@ import (
 	"crypto/md5"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -108,5 +109,55 @@ func TestSFTPErrorOfNoSuchUpload(t *testing.T) {
 	err := sftpError(&smithy.GenericAPIError{Code: "NoSuchUpload", Message: "The specified upload does not exist."})
 	if !errors.Is(err, sftp.ErrSSHFxFailure) || errors.Is(err, sftp.ErrSSHFxNoSuchFile) {
 		t.Errorf("error %v", err)
+	}
+}
+
+// The client is told a fixed text of a failure of the storage service.
+// What happened is in the error that is logged.
+func TestSFTPErrorHidesTheCause(t *testing.T) {
+	api := &smithy.GenericAPIError{Code: "InternalError", Message: "We encountered an internal error."}
+	refused := &url.Error{Op: "Head", URL: "http://10.0.0.5:9000/bucket/file.bin", Err: errors.New("dial tcp 10.0.0.5:9000: connect: connection refused")}
+	for _, tc := range []struct {
+		name  string
+		cause error
+		want  string
+	}{
+		{"an error of the API", fmt.Errorf("operation error S3: PutObject, https response error StatusCode: 500, RequestID: ABC, %w", api), "InternalError: failure"},
+		{"a connection that is refused", fmt.Errorf("operation error S3: HeadObject, request send failed, %w", refused), "the request to the storage service failed: failure"},
+		{"a timeout", fmt.Errorf("operation error S3: HeadObject, %w", context.DeadlineExceeded), "the storage service did not answer in time: failure"},
+		{"a multipart upload that is gone", &smithy.GenericAPIError{Code: "NoSuchUpload", Message: "The specified upload does not exist."}, "the multipart upload is gone: failure"},
+	} {
+		err := sftpError(tc.cause)
+		if err.Error() != tc.want {
+			t.Errorf("%s: the client is told %q, want %q", tc.name, err, tc.want)
+		}
+		if !errors.Is(err, sftp.ErrSSHFxFailure) {
+			t.Errorf("%s: %v is not an SFTP failure", tc.name, err)
+		}
+		// The SFTP library looks into the error for one of the network
+		// to take the status from.
+		if errors.Is(err, tc.cause) {
+			t.Errorf("%s: the cause can be unwrapped from what the client is sent", tc.name)
+		}
+		logged := withCause(err)
+		if got, want := logged.Error(), tc.want+": "+tc.cause.Error(); got != want {
+			t.Errorf("%s: logged as %q, want %q", tc.name, got, want)
+		}
+		if !errors.Is(logged, tc.cause) || !errors.Is(logged, sftp.ErrSSHFxFailure) {
+			t.Errorf("%s: what is logged does not wrap the cause and the status", tc.name)
+		}
+		// Wrapped again on its way, it is still found.
+		interrupted := fmt.Errorf("upload interrupted: %w", err)
+		if got := withCause(interrupted); !errors.Is(got, tc.cause) {
+			t.Errorf("%s: the cause of %v was not found", tc.name, interrupted)
+		}
+		if again := sftpError(err); again != err {
+			t.Errorf("%s: converted twice", tc.name)
+		}
+	}
+	for _, err := range []error{nil, sftp.ErrSSHFxNoSuchFile, errors.New("another error")} {
+		if got := withCause(err); got != err {
+			t.Errorf("withCause(%v) = %v", err, got)
+		}
 	}
 }

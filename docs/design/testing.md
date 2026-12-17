@@ -53,7 +53,8 @@ The scenario tests fail the calls of a fake S3 client, which answers once. What 
 | `TestS3FaultOfDownload` | A stream that breaks fails the read with nothing wrong delivered; reading on opens a new stream |
   | `TestS3FaultOfListing` | A listing whose answer is cut off fails, and is not a shorter listing |
   | `TestS3FaultOfRename` | A copy that fails changes nothing; a delete that fails leaves both files and is reported |
-  | `TestS3FaultTimeoutOfACallThatSucceeded` | A call that the storage service carried out and never answered fails after `S3Timeout` |
+  | `TestS3FaultWhatTheClientIsTold` | The client is told a fixed text of a failure of the storage service, and the event says what happened |
+| `TestS3FaultTimeoutOfACallThatSucceeded` | A call that the storage service carried out and never answered fails after `S3Timeout` |
 
 - **All integration tests under a fault.** With `SSSFTP_TEST_S3_FAULT` set, the first attempt of every call to the storage service meets that fault and the second passes, in every test that does not set up the S3 client itself. No test may notice.
 

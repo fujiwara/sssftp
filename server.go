@@ -731,6 +731,8 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		ev.User = user
 		ev.Tenant = sess.Tenant
 		ev.RemoteAddr = conn.RemoteAddr()
+		// what the storage service said, which the client was not told
+		ev.Err = withCause(ev.Err)
 		// The connection context may already be canceled when the last
 		// events of a connection are emitted.
 		hook.HandleEvent(context.WithoutCancel(ctx), ev)
@@ -792,7 +794,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 			checkCtx, cancel := context.WithTimeout(ctx, homeCheckTimeout)
 			defer cancel()
 			if err := h.checkHome(checkCtx); err != nil && ctx.Err() == nil {
-				logger.WarnContext(ctx, "the home directory is not available", "user", user, "home", h.home, "error", err)
+				logger.WarnContext(ctx, "the home directory is not available", "user", user, "home", h.home, "error", withCause(err))
 				emit(&Event{Type: EventHomeUnavailable, Path: h.home, Err: err})
 			}
 			if testHookHomeChecked != nil {

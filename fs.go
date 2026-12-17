@@ -158,7 +158,12 @@ func (h *handler) observe(ctx context.Context, name, path, target string) (conte
 // observeResult is observe for an operation that has more to tell than
 // its error and its bytes.
 func (h *handler) observeResult(ctx context.Context, name, path, target string) (context.Context, func(OperationResult)) {
-	return h.observer.OperationStarted(ctx, &Operation{Name: name, User: h.user, Tenant: h.tenant, Path: path, Target: target})
+	ctx, end := h.observer.OperationStarted(ctx, &Operation{Name: name, User: h.user, Tenant: h.tenant, Path: path, Target: target})
+	return ctx, func(res OperationResult) {
+		// what the storage service said, which the client was not told
+		res.Err = withCause(res.Err)
+		end(res)
+	}
 }
 
 func unsupported(what string) error {
