@@ -381,6 +381,17 @@ func (s *Server) s3Settings() s3Settings {
 	return st
 }
 
+// s3SettingsKey is the key under which a context carries the S3 settings
+// of the Server that calls an authenticator with it.
+type s3SettingsKey struct{}
+
+// withS3Settings returns ctx with the S3 settings of the Server in it, for
+// VerifyByListBuckets. They are made when they are asked for: the HTTP
+// client of the Server is made at the first login.
+func (s *Server) withS3Settings(ctx context.Context) context.Context {
+	return context.WithValue(ctx, s3SettingsKey{}, s.s3Settings)
+}
+
 func (s *Server) observer() Observer {
 	if s.Observer != nil {
 		return s.Observer
@@ -462,9 +473,12 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, []ssh.Signer
 		cfg.AddHostKey(key)
 		hostKeys = append(hostKeys, key)
 	}
+	// An authenticator that calls the storage service does it as the
+	// sessions do.
+	authCtx := s.withS3Settings(ctx)
 	if auth := s.PublicKeyAuthenticator; auth != nil {
 		cfg.PublicKeyCallback = func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			user, err := auth.LookupUser(ctx, &AuthRequest{User: conn.User(), RemoteAddr: conn.RemoteAddr()})
+			user, err := auth.LookupUser(authCtx, &AuthRequest{User: conn.User(), RemoteAddr: conn.RemoteAddr()})
 			if err != nil {
 				return nil, err
 			}
@@ -488,7 +502,7 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, []ssh.Signer
 			if s.AuthLimiter != nil && !s.AuthLimiter.Allow(ctx, req) {
 				return nil, errAuthLimited
 			}
-			sess, err := auth.AuthenticatePassword(ctx, req, string(password))
+			sess, err := auth.AuthenticatePassword(authCtx, req, string(password))
 			if err != nil {
 				return nil, err
 			}

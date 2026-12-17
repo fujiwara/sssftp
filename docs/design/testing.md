@@ -54,6 +54,7 @@ The scenario tests fail the calls of a fake S3 client, which answers once. What 
   | `TestS3FaultOfListing` | A listing whose answer is cut off is asked for again; when that does not help it fails, and is not a shorter listing |
   | `TestS3FaultOfRename` | A copy that fails changes nothing; a delete that fails leaves both files and is reported |
   | `TestS3FaultWhatTheClientIsTold` | The client is told a fixed text of a failure of the storage service, and the event says what happened |
+| `TestS3FaultAtLogin` | The check of an access key is made again when it fails once, and refuses the login when the storage service cannot be asked |
 | `TestS3FaultTimeoutOfACallThatSucceeded` | A call that the storage service carried out and never answered fails after `S3Timeout` |
 
 - **All integration tests under a fault.** With `SSSFTP_TEST_S3_FAULT` set, the first attempt of every call to the storage service meets that fault and the second passes, in every test that does not set up the S3 client itself. No test may notice.
@@ -68,7 +69,7 @@ The scenario tests fail the calls of a fake S3 client, which answers once. What 
   $ SSSFTP_TEST_S3_FAULT=lost-reply make test-integration-s3rp
   ```
 
-What they do not reach: the login with an access key, whose S3 client is made without the server's settings, and a connection that stalls in the middle of a body, which the tests of the stall timeout cover.
+What they do not reach: a connection that stalls in the middle of a body, which the tests of the stall timeout cover.
 
 ## Chaos run
 
