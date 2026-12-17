@@ -444,39 +444,47 @@ func TestS3FaultHangingPart(t *testing.T) {
 	}
 }
 
-// A download whose stream breaks fails: the client gets no byte that is
-// not of the file, and no end of file before its end. Reading on opens a
-// new stream.
+// A download whose stream breaks goes on with a new stream from where the
+// old one had got to. When no stream gives what a read asks for, the read
+// fails: the client gets no byte that is not of the file, and no end of
+// file before its end.
 func TestS3FaultOfDownload(t *testing.T) {
-	env, faults := setupFaults(t)
-	c := env.client(t)
-	data := randomData(t, 300000)
-	env.putObject(t, "file.bin", data)
-
-	faults.FailNext(s3fault.GetObject, 1, s3fault.TruncateBody(100000))
-	f, err := c.Open(env.path("file.bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	got, err := io.ReadAll(f)
-	wantStatus(t, "a read of a stream that broke", err, sftp.ErrSSHFxFailure)
-	// Not always less than where the stream broke: the client asks for
-	// several pieces at once, and the one that met the break can be a
-	// later one than the last that is answered, from the new stream.
-	if len(got) >= len(data) || !bytes.Equal(got, data[:len(got)]) {
-		t.Errorf("%d bytes were read that are not the start of the file", len(got))
-	}
-	rest, err := io.ReadAll(f)
-	if err != nil {
-		t.Fatalf("reading on: %v", err)
-	}
-	if !bytes.Equal(append(got, rest...), data) {
-		t.Error("what was read is not the file")
-	}
-	if n := faults.Count(s3fault.GetObject); n != 2 {
-		t.Errorf("%d streams, want 2", n)
-	}
+	t.Run("a stream that breaks", func(t *testing.T) {
+		t.Parallel()
+		env, faults := setupFaults(t)
+		c := env.client(t)
+		data := randomData(t, 300000)
+		env.putObject(t, "file.bin", data)
+		faults.FailNext(s3fault.GetObject, 1, s3fault.TruncateBody(100000))
+		if !bytes.Equal(getFile(t, c, env.path("file.bin")), data) {
+			t.Error("the download is not the object")
+		}
+		if n := faults.Count(s3fault.GetObject); n != 2 {
+			t.Errorf("%d streams, want 2", n)
+		}
+	})
+	t.Run("every stream breaks", func(t *testing.T) {
+		t.Parallel()
+		env, faults := setupFaults(t)
+		c := env.client(t)
+		data := randomData(t, 300000)
+		env.putObject(t, "file.bin", data)
+		// less than one request of the client
+		faults.SetHook(always(s3fault.GetObject, s3fault.TruncateBody(1000)))
+		f, err := c.Open(env.path("file.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		got, err := io.ReadAll(f)
+		wantStatus(t, "a read of streams that break", err, sftp.ErrSSHFxFailure)
+		if len(got) >= len(data) || !bytes.Equal(got, data[:len(got)]) {
+			t.Errorf("%d bytes were read that are not the start of the file", len(got))
+		}
+		if n := faults.Count(s3fault.GetObject); n < 3 {
+			t.Errorf("%d streams, want the three of a read at least", n)
+		}
+	})
 }
 
 // A rename is a copy and a delete. When the copy fails, nothing has
