@@ -107,7 +107,9 @@ type Server struct {
 	// has no effect if ConfigureS3 sets an HTTP client.
 	S3StallTimeout time.Duration
 	// S3MaxAttempts is how often a call to S3 is attempted before it
-	// fails. If zero, the SDK decides, which makes three attempts.
+	// fails. If zero, the SDK decides, which makes three attempts. What
+	// is attempted again is what the SDK retries, and a call whose
+	// answer was cut off in the middle.
 	S3MaxAttempts int
 	// S3MaxIdleConns is the number of idle connections to one host of
 	// the storage service that are kept to be used again, over all SFTP
