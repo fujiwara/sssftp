@@ -763,3 +763,43 @@ func TestS3FaultWhatTheClientIsTold(t *testing.T) {
 		})
 	}
 }
+
+// The check of an access key at a login is a call to the storage service
+// like the others: one that fails once is made again, and the client logs
+// in. When the storage service cannot be asked, the login is refused.
+func TestS3FaultAtLogin(t *testing.T) {
+	t.Run("the check fails once", func(t *testing.T) {
+		t.Parallel()
+		env, faults := setupFaults(t)
+		faults.FailNext(s3fault.ListBuckets, 1, s3fault.ConnError)
+		conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+		if err != nil {
+			t.Fatalf("login: %v", err)
+		}
+		conn.Close()
+		if n := faults.Count(s3fault.ListBuckets); n != 2 {
+			t.Errorf("%d checks, want 2", n)
+		}
+	})
+	t.Run("the check fails every time", func(t *testing.T) {
+		t.Parallel()
+		env, faults := setupFaults(t)
+		faults.SetHook(always(s3fault.ListBuckets, s3fault.ConnError))
+		if conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey)); err == nil {
+			conn.Close()
+			t.Fatal("a login whose access key could not be checked succeeded")
+		}
+		if n := faults.Count(s3fault.ListBuckets); n != 3 {
+			t.Errorf("%d checks, want the attempts of the SDK", n)
+		}
+		eventually(t, "the event of the failed login", func() error {
+			if len(env.events.byType(sssftp.EventLoginFailed)) == 0 {
+				return errors.New("none")
+			}
+			return nil
+		})
+		if evs := env.events.byType(sssftp.EventLogin); len(evs) != 0 {
+			t.Errorf("login events: %+v", evs)
+		}
+	})
+}

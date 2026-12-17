@@ -66,7 +66,7 @@ The authenticator receives the user name and password and decides.
 
 The library ships one implementation: **S3 access key login**. The user name is an access key ID and the password is its secret access key. The resulting `Session` uses that key pair as its credentials.
 
-- The embedding program can replace how the key pair is verified. The default verifies it by calling ListBuckets.
+- The embedding program can replace how the key pair is verified. The default verifies it by calling ListBuckets. That call is made as the calls of the sessions are: with the transport and the options of the `Server`, and over the same connections. See [ADR 0051](../ADR/0051-login-check-with-the-server-settings.md).
 - The embedding program can replace how the home directory is chosen. The default is `/`.
 - Temporary credentials that need a session token cannot be used this way.
 

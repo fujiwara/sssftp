@@ -186,6 +186,14 @@ it each other's connections to the storage service
 ([ADR 0042](ADR/0042-one-http-client-for-all-connections.md)). Connections
 that stay, 50 or 500 of them moving small files, were as fast as before.
 
+In that run the check of the access key at a login had an HTTP client
+of its own, and so a pool of connections beside that of the sessions.
+Since [ADR 0051](ADR/0051-login-check-with-the-server-settings.md) it
+uses the HTTP client of the server, and a login and its session share
+connections. The run was not repeated: a test counts one connection to
+the storage service for twenty logins and their sessions, one after the
+other, where there were two.
+
 What that depends on is how many idle connections are kept. With 500 SFTP
 connections and a limit of 100, connections were closed and made again
 without end, and the gateway was a fifth slower than with a client per

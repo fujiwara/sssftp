@@ -573,3 +573,36 @@ func TestSharedHTTPClientKeepsTheDialer(t *testing.T) {
 		}
 	}
 }
+
+// The check of an access key at a login is made as the calls of the
+// Server's sessions are, when it is given the context of the Server: with
+// its transport, over its connections, and with its options.
+func TestVerifyByListBucketsWithTheSettingsOfTheServer(t *testing.T) {
+	storage := newCountingS3(t, true)
+	roots := x509.NewCertPool()
+	roots.AddCert(storage.Certificate())
+	var configured atomic.Int32
+	srv := &Server{
+		// The storage service has a certificate that only this trusts.
+		ConfigureS3Transport: func(tr *http.Transport) { tr.TLSClientConfig = &tls.Config{RootCAs: roots} },
+		ConfigureS3:          func(*s3.Options) { configured.Add(1) },
+	}
+	ctx := srv.withS3Settings(t.Context())
+	for i := range 20 {
+		if err := VerifyByListBuckets(ctx, storage.session(fmt.Sprintf("login-%d", i))); err != nil {
+			t.Fatal(err)
+		}
+		// the first call of the session that follows
+		listBuckets(t, newS3Client(storage.session(fmt.Sprintf("login-%d", i)), srv.s3Settings()))
+	}
+	if n := storage.accepted.Load(); n != 1 {
+		t.Errorf("20 logins and their sessions made %d connections, want 1", n)
+	}
+	if n := configured.Load(); n != 40 {
+		t.Errorf("ConfigureS3 was called %d times, want once per client", n)
+	}
+	// Without the Server, the check does not know its transport.
+	if err := VerifyByListBuckets(t.Context(), storage.session("alone")); err == nil {
+		t.Error("a check without the settings of the Server trusted the certificate")
+	}
+}

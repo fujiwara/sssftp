@@ -137,10 +137,19 @@ func (a *AccessKeyAuthenticator) AuthenticatePassword(ctx context.Context, req *
 }
 
 // VerifyByListBuckets verifies the credentials of sess by calling ListBuckets.
+//
+// With the context a Server gives an authenticator, the call is made as
+// the calls of that Server's sessions are: over the HTTP client they share,
+// with ConfigureS3Transport, ConfigureS3 and S3MaxAttempts applied. With
+// any other context it is made with the defaults of the library.
 func VerifyByListBuckets(ctx context.Context, sess *Session) error {
+	st := s3Settings{httpClient: defaultHTTPClient()}
+	if settings, ok := ctx.Value(s3SettingsKey{}).(func() s3Settings); ok {
+		st = settings()
+	}
 	// The call is bounded by ctx, which the Server gives the deadline of
 	// the handshake.
-	client := newS3Client(sess, s3Settings{httpClient: defaultHTTPClient()})
+	client := newS3Client(sess, st)
 	_, err := client.ListBuckets(ctx, &s3.ListBucketsInput{MaxBuckets: aws.Int32(1)})
 	return err
 }
