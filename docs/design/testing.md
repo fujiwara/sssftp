@@ -48,7 +48,8 @@ The scenario tests fail the calls of a fake S3 client, which answers once. What 
   | `TestS3FaultThatIsRetried` | A call that fails once is not noticed: the request lost, the answer lost after the storage service did what was asked, throttling, a request body cut off, an error inside a 200 |
   | `TestS3FaultOfUpload` | An upload the storage service does not take fails at the client and leaves no object and no multipart upload, and the file that was there as it was |
   | `TestS3FaultHangingPart` | A part that is never answered ends with the connection, and the upload is aborted |
-  | `TestS3FaultOfDownload` | A stream that breaks fails the read with nothing wrong delivered; reading on opens a new stream |
+  | `TestS3FaultCompletionAnsweredNoSuchUpload` | A completion that is answered `NoSuchUpload` has succeeded if the object of the upload is there, and failed if it is not, for an upload and for a copy in parts |
+| `TestS3FaultOfDownload` | A stream that breaks fails the read with nothing wrong delivered; reading on opens a new stream |
   | `TestS3FaultOfListing` | A listing whose answer is cut off fails, and is not a shorter listing |
   | `TestS3FaultOfRename` | A copy that fails changes nothing; a delete that fails leaves both files and is reported |
   | `TestS3FaultTimeoutOfACallThatSucceeded` | A call that the storage service carried out and never answered fails after `S3Timeout` |
@@ -59,7 +60,7 @@ The scenario tests fail the calls of a fake S3 client, which answers once. What 
   |---|---|---|
   | `conn-error` | does not reach the storage service | Passes. Runs in CI |
   | `slow-down` | is answered `503 SlowDown` | Passes. Takes minutes, for the waits between attempts |
-  | `lost-reply` | is carried out, and its answer is lost: every call is made twice | Fails, for [#88](https://github.com/fujiwara/sssftp/issues/88) and [#89](https://github.com/fujiwara/sssftp/issues/89) |
+  | `lost-reply` | is carried out, and its answer is lost: every call is made twice | Fails, for [#89](https://github.com/fujiwara/sssftp/issues/89) |
 
   ```console
   $ SSSFTP_TEST_S3_FAULT=lost-reply make test-integration-s3rp

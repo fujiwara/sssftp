@@ -130,6 +130,11 @@ func (h *handler) copyLarge(ctx context.Context, src, dst location) error {
 			UploadId:        uploadID,
 			MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
 		})
+		// The upload can be gone because it was completed: by a request
+		// whose answer was lost.
+		if isNoSuchUpload(err) && multipartStored(ctx, h.client, dst.Bucket, dst.Key, parts, size) {
+			err = nil
+		}
 	}
 	if err != nil {
 		abortCtx, cancelAbort := context.WithTimeout(context.WithoutCancel(ctx), abortTimeout)

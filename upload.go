@@ -356,6 +356,11 @@ func (u *uploader) finish() error {
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: u.parts},
 	})
 	if err != nil {
+		// The upload can be gone because it was completed: by a request
+		// whose answer was lost.
+		if isNoSuchUpload(err) && multipartStored(u.uploadCtx, u.client, u.bucket, u.key, u.parts, u.pos) {
+			return nil
+		}
 		return u.fail(sftpError(err))
 	}
 	return nil
