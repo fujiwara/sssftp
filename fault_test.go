@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -683,5 +684,54 @@ func TestS3FaultLostAnswerOfCreateMultipartUpload(t *testing.T) {
 	// The bucket of a test is removed with nothing in it.
 	if _, err := env.s3.AbortMultipartUpload(t.Context(), &s3.AbortMultipartUploadInput{Bucket: &env.bucket, Key: left.Key, UploadId: left.UploadId}); err != nil {
 		t.Error(err)
+	}
+}
+
+// A client is told a fixed text when a call to the storage service fails:
+// nothing of what the SDK or the connection said, which can name the
+// endpoint of the storage service. The event of the operation says it.
+func TestS3FaultWhatTheClientIsTold(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		op    string
+		fault s3fault.Fault
+		want  string // what the client is told
+		cause string // what the event says besides
+	}{
+		{"a connection that fails", s3fault.HeadObject, s3fault.ConnError, "the request to the storage service failed", "injected connection failure"},
+		{"no answer", s3fault.HeadObject, s3fault.Hang, "the storage service did not answer in time", "context deadline exceeded"},
+		{"an error of the API", s3fault.GetObject, s3fault.InternalError, "InternalError", "We encountered an internal error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, faults := setupFaults(t, func(srv *sssftp.Server) { srv.S3Timeout = 500 * time.Millisecond })
+			c := env.client(t)
+			env.putObject(t, "file.bin", []byte("data"))
+			faults.SetHook(always(tc.op, tc.fault))
+
+			// The open fails, or the read does.
+			f, err := c.Open(env.path("file.bin"))
+			if err == nil {
+				_, err = io.ReadAll(f)
+				f.Close()
+			}
+			wantStatus(t, "a read", err, sftp.ErrSSHFxFailure)
+			if err != nil {
+				if got, want := err.Error(), fmt.Sprintf("sftp: %q (SSH_FX_FAILURE)", tc.want+": failure"); got != want {
+					t.Errorf("the client was told %s, want %s", got, want)
+				}
+			}
+			eventually(t, "the read event", func() error {
+				evs := env.events.find(sssftp.EventRead, env.path("file.bin"))
+				if len(evs) == 0 {
+					return errors.New("none")
+				}
+				ev := evs[len(evs)-1]
+				if ev.Err == nil || !strings.HasPrefix(ev.Err.Error(), tc.want+": failure: ") || !strings.Contains(ev.Err.Error(), tc.cause) {
+					t.Errorf("the event says %v, want what the client was told and %q", ev.Err, tc.cause)
+				}
+				return nil
+			})
+		})
 	}
 }

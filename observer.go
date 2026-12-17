@@ -64,7 +64,10 @@ type Operation struct {
 // OperationResult describes how an operation ended.
 type OperationResult struct {
 	// Err is the error the client was answered with, or nil. For a read
-	// or a write it is the first error of the transfer.
+	// or a write it is the first error of the transfer. When a call to
+	// the storage service failed, it also says what the storage service
+	// or the connection to it said, which the client is not told: it can
+	// name the endpoint of the storage service.
 	Err error
 	// Bytes is the number of bytes read or written. It is zero for other
 	// operations.

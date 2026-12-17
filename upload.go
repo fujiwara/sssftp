@@ -170,7 +170,12 @@ func (u *uploader) appendData(data []byte) error {
 			if u.cfg.partSizer != nil {
 				var err error
 				if size, err = u.cfg.partSizer(int(u.partNum) + 1); err != nil {
-					return sftpError(err)
+					// The embedding program's own error, and its
+					// text: not one of the storage service.
+					if isSFTPStatus(err) {
+						return err
+					}
+					return fmt.Errorf("%w: %w", sftp.ErrSSHFxFailure, err)
 				}
 			}
 			u.partCap = size

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 
@@ -153,8 +154,38 @@ func isForbidden(err error) bool {
 	return false
 }
 
-// sftpError converts an error from S3 into an error carrying an SFTP status.
-// Errors that already carry an SFTP status are returned as is.
+// storageError is a failure of a call to the storage service, as the SFTP
+// client is told of it: its text is the message of the SFTP status. What
+// the storage service or the connection to it said is not in it. It can
+// name the endpoint and the addresses of the storage service, which are
+// not the client's to know, and goes to the events, the observer and the
+// log instead: see withCause.
+type storageError struct {
+	// msg is what the client is told.
+	msg string
+	// cause is what happened.
+	cause error
+}
+
+func (e *storageError) Error() string { return e.msg + ": " + sftp.ErrSSHFxFailure.Error() }
+
+// Unwrap gives the SFTP status. The cause is not unwrapped: the SFTP
+// library would take an error of the network in it for the status.
+func (e *storageError) Unwrap() error { return sftp.ErrSSHFxFailure }
+
+// withCause returns err as it is logged and given to the event hook and
+// the observer: with what the storage service said, if err is a failure
+// of a call to it. The result must not be sent to the client.
+func withCause(err error) error {
+	if se, ok := errors.AsType[*storageError](err); ok {
+		return fmt.Errorf("%w: %w", err, se.cause)
+	}
+	return err
+}
+
+// sftpError converts an error from S3 into an error carrying an SFTP status,
+// whose text is fit for the client. Errors that already carry an SFTP
+// status are returned as is.
 func sftpError(err error) error {
 	if err == nil {
 		return nil
@@ -164,16 +195,22 @@ func sftpError(err error) error {
 		return err
 	case isNoSuchUpload(err):
 		// 404 as well, but it is not the file that is missing.
-		return fmt.Errorf("the multipart upload is gone: %w", sftp.ErrSSHFxFailure)
+		return &storageError{msg: "the multipart upload is gone", cause: err}
 	case isNotFound(err):
 		return sftp.ErrSSHFxNoSuchFile
 	case isForbidden(err):
 		return sftp.ErrSSHFxPermissionDenied
 	}
 	if ae, ok := errors.AsType[smithy.APIError](err); ok {
-		return fmt.Errorf("%s: %w", ae.ErrorCode(), sftp.ErrSSHFxFailure)
+		// The code of the error says what is wrong, and nothing about
+		// the storage service that S3 does not say to anyone.
+		return &storageError{msg: ae.ErrorCode(), cause: err}
 	}
-	return fmt.Errorf("%w: %w", sftp.ErrSSHFxFailure, err)
+	// The answer never came, or not whole, or the request was given up.
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		return &storageError{msg: "the storage service did not answer in time", cause: err}
+	}
+	return &storageError{msg: "the request to the storage service failed", cause: err}
 }
 
 func isSFTPStatus(err error) bool {

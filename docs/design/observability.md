@@ -17,6 +17,7 @@ What failed is an event too, since an audit wants the attempts:
 - `login_failed` is a wrong password, each time, or a connection that offered public keys and ended without a login, once: a client offers several keys before the right one, and that is not several failures.
 - `login_refused` is a login that authenticated and was closed for the limit on the connections of its user or tenant.
 - A `read` or `write` has an error when the file could not be opened, when a limit refused the open, and when the transfer failed.
+- The error of an operation that failed for a call to the storage service is the one the client was answered with, followed by what the storage service or the connection to it said. The client is told the first part only. See [ADR 0048](../ADR/0048-short-errors-for-clients.md).
 
 A listing and a stat have no event. They are many, a client makes them without the user asking, and they change nothing; the observer is told of them. A connection that is closed before it authenticates has none either: there is no user to record. See [ADR 0035](../ADR/0035-events-of-failures.md).
 
