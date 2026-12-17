@@ -392,7 +392,8 @@ func TestS3FaultHangingPart(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := randomData(t, 2*sssftp.DefaultPartSize)
-	go f.ReadFrom(bytes.NewReader(data)) //nolint:errcheck // ends with the connection
+	// It ends with the connection, with an error.
+	go f.ReadFrom(bytes.NewReader(data))
 	eventually(t, "a part on its way", func() error {
 		if faults.Count(s3fault.UploadPart) == 0 {
 			return errors.New("none")
@@ -428,7 +429,10 @@ func TestS3FaultOfDownload(t *testing.T) {
 	defer f.Close()
 	got, err := io.ReadAll(f)
 	wantStatus(t, "a read of a stream that broke", err, sftp.ErrSSHFxFailure)
-	if len(got) > 100000 || !bytes.Equal(got, data[:len(got)]) {
+	// Not always less than where the stream broke: the client asks for
+	// several pieces at once, and the one that met the break can be a
+	// later one than the last that is answered, from the new stream.
+	if len(got) >= len(data) || !bytes.Equal(got, data[:len(got)]) {
 		t.Errorf("%d bytes were read that are not the start of the file", len(got))
 	}
 	rest, err := io.ReadAll(f)
@@ -486,8 +490,9 @@ func TestS3FaultTimeoutOfACallThatSucceeded(t *testing.T) {
 	env.putObject(t, "file.bin", []byte("data"))
 	faults.SetHook(always(s3fault.DeleteObject, s3fault.HangReply))
 	start := time.Now()
-	// The client of pkg/sftp tries a failed remove again as the removal
-	// of a directory, and reports what that said.
+	// Which error is not looked at: after a remove that failed, the
+	// client of pkg/sftp tries the removal of a directory and then a
+	// stat, and reports what the stat said.
 	if err := c.Remove(env.path("file.bin")); err == nil {
 		t.Error("a remove whose answer never came succeeded")
 	}
