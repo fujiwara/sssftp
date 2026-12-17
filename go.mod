@@ -8,6 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.0
 	github.com/aws/smithy-go v1.28.12
 	github.com/aws/smithy-go/tracing/smithyoteltracing v1.0.40
+	github.com/fujiwara/s3fault v0.0.2
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/pkg/sftp v1.13.13
 	go.opentelemetry.io/otel v1.47.0

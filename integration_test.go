@@ -216,6 +216,11 @@ func setup(t *testing.T, configure ...func(*sssftp.Server)) *testEnv {
 	for _, fn := range configure {
 		fn(srv)
 	}
+	// A test that sets up the S3 client itself is left alone: it may count
+	// on what its own client does.
+	if fault := os.Getenv(envFault); fault != "" && srv.ConfigureS3 == nil {
+		failFirstAttempts(t, srv, fault)
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

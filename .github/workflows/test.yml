@@ -40,3 +40,10 @@ jobs:
       - name: Test (s3rp)
         run: |
           make test-integration-s3rp
+
+      # every call to the storage service fails once and is made again
+      - name: Test with failing first attempts (versitygw)
+        env:
+          SSSFTP_TEST_S3_FAULT: conn-error
+        run: |
+          make test-integration

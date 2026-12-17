@@ -1,0 +1,510 @@
+package sssftp_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/fujiwara/s3fault"
+	"github.com/fujiwara/sssftp"
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+// envFault names what happens to the first attempt of every call to the
+// storage service, in all integration tests that do not set up the S3
+// client themselves. See firstAttemptFaults.
+const envFault = "SSSFTP_TEST_S3_FAULT"
+
+// firstAttemptFaults are the faults that a caller must not notice when
+// they hit the first attempt of a call: the SDK tries again, and the
+// second attempt is let through.
+var firstAttemptFaults = map[string]s3fault.Fault{
+	// the request does not reach the storage service
+	"conn-error": s3fault.ConnError,
+	// the storage service throttles
+	"slow-down": s3fault.SlowDown,
+	// the storage service does what is asked, and its answer is lost:
+	// every call is made twice
+	"lost-reply": s3fault.LostReply,
+}
+
+// sharedClient is the HTTP client that a Server makes for its S3 clients,
+// which is known when the first connection has logged in.
+type sharedClient struct {
+	client atomic.Pointer[aws.HTTPClient]
+}
+
+func (c *sharedClient) Do(req *http.Request) (*http.Response, error) {
+	return (*c.client.Load()).Do(req)
+}
+
+// injectFaults puts a Transport between the S3 clients of srv and the HTTP
+// client they share, so that the faults meet the calls as the SDK makes
+// them, with its retries, and what passes goes the way it always does.
+func injectFaults(srv *sssftp.Server) *s3fault.Transport {
+	base := &sharedClient{}
+	faults := s3fault.NewWithClient(base)
+	configure := srv.ConfigureS3
+	srv.ConfigureS3 = func(o *s3.Options) {
+		if configure != nil {
+			configure(o)
+		}
+		var client aws.HTTPClient = o.HTTPClient
+		base.client.CompareAndSwap(nil, &client)
+		o.HTTPClient = faults
+	}
+	return faults
+}
+
+// failFirstAttempts makes the first attempt of every call of srv to the
+// storage service meet the fault of that name.
+func failFirstAttempts(t *testing.T, srv *sssftp.Server, name string) {
+	t.Helper()
+	fault, ok := firstAttemptFaults[name]
+	if !ok {
+		t.Fatalf("%s=%q is not a fault", envFault, name)
+	}
+	faults := injectFaults(srv)
+	faults.SetHook(func(r s3fault.Request) s3fault.Fault {
+		if r.Attempt == 1 {
+			return fault
+		}
+		return s3fault.Pass
+	})
+}
+
+// setupFaults is setup with a Transport to inject faults with. The requests
+// it saw are logged when the test fails.
+func setupFaults(t *testing.T, configure ...func(*sssftp.Server)) (*testEnv, *s3fault.Transport) {
+	t.Helper()
+	var faults *s3fault.Transport
+	env := setup(t, append(configure, func(srv *sssftp.Server) { faults = injectFaults(srv) })...)
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, r := range faults.Requests() {
+			t.Log(r)
+		}
+	})
+	return env, faults
+}
+
+// multipartUploads returns how many multipart uploads are in progress in
+// the bucket.
+func (env *testEnv) multipartUploads(t *testing.T) int {
+	t.Helper()
+	out, err := env.s3.ListMultipartUploads(t.Context(), &s3.ListMultipartUploadsInput{Bucket: &env.bucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(out.Uploads)
+}
+
+// object returns the content of an object, read without the gateway.
+func (env *testEnv) object(t *testing.T, key string) []byte {
+	t.Helper()
+	out, err := env.s3.GetObject(t.Context(), &s3.GetObjectInput{Bucket: &env.bucket, Key: &key})
+	if err != nil {
+		t.Fatalf("object %s: %v", key, err)
+	}
+	defer out.Body.Close()
+	data, err := io.ReadAll(out.Body)
+	if err != nil {
+		t.Fatalf("object %s: %v", key, err)
+	}
+	return data
+}
+
+func (env *testEnv) putObject(t *testing.T, key string, data []byte) {
+	t.Helper()
+	if _, err := env.s3.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &env.bucket, Key: &key, Body: bytes.NewReader(data)}); err != nil {
+		t.Fatalf("object %s: %v", key, err)
+	}
+}
+
+// always is a hook that makes every request of an operation meet a fault.
+func always(op string, fault s3fault.Fault) func(s3fault.Request) s3fault.Fault {
+	return func(r s3fault.Request) s3fault.Fault {
+		if r.Op == op {
+			return fault
+		}
+		return s3fault.Pass
+	}
+}
+
+// A call to the storage service that fails once is made again by the SDK,
+// and the client of the gateway sees nothing of it: not when the request
+// was lost, not when the storage service had done what was asked and its
+// answer was lost, and not when it answered 200 with an error inside.
+func TestS3FaultThatIsRetried(t *testing.T) {
+	const multipart = sssftp.DefaultPartSize + 1000
+	errorIn200 := s3fault.Status(http.StatusOK, "InternalError", "We encountered an internal error. Please try again.")
+	type fault struct {
+		op    string
+		n     int
+		fault s3fault.Fault
+	}
+	run := func(name string, f fault, do func(t *testing.T, env *testEnv, c *sftp.Client, inject func())) {
+		t.Run(fmt.Sprintf("%s: %s of %s", name, f.fault, f.op), func(t *testing.T) {
+			t.Parallel()
+			env, faults := setupFaults(t)
+			c := env.client(t)
+			do(t, env, c, func() {
+				faults.ResetCounts()
+				faults.FailNext(f.op, f.n, f.fault)
+			})
+			if got, want := faults.Count(f.op), f.n+1; got < want {
+				t.Errorf("%d requests of %s, want at least %d: the fault was not met", got, f.op, want)
+			}
+			if n := env.multipartUploads(t); n != 0 {
+				t.Errorf("%d multipart uploads are left in progress", n)
+			}
+		})
+	}
+
+	upload := func(size int) func(*testing.T, *testEnv, *sftp.Client, func()) {
+		return func(t *testing.T, env *testEnv, c *sftp.Client, inject func()) {
+			data := randomData(t, size)
+			inject()
+			putFile(t, c, env.path("file.bin"), data)
+			if !bytes.Equal(env.object(t, "file.bin"), data) {
+				t.Error("the object is not what was uploaded")
+			}
+		}
+	}
+	for _, f := range []fault{
+		{s3fault.PutObject, 1, s3fault.ConnError},
+		{s3fault.PutObject, 1, s3fault.LostReply},
+		{s3fault.PutObject, 1, s3fault.TruncateRequestBody(500)},
+		{s3fault.PutObject, 2, s3fault.SlowDown},
+	} {
+		run("upload", f, upload(1000))
+	}
+	for _, f := range []fault{
+		{s3fault.CreateMultipartUpload, 1, s3fault.ConnError},
+		{s3fault.UploadPart, 1, s3fault.LostReply},
+		{s3fault.UploadPart, 1, s3fault.TruncateRequestBody(100000)},
+		{s3fault.UploadPart, 2, s3fault.SlowDown},
+		{s3fault.CompleteMultipartUpload, 1, s3fault.ConnError},
+		{s3fault.CompleteMultipartUpload, 1, errorIn200},
+	} {
+		run("multipart upload", f, upload(multipart))
+	}
+
+	download := func(t *testing.T, env *testEnv, c *sftp.Client, inject func()) {
+		data := randomData(t, 300000)
+		env.putObject(t, "file.bin", data)
+		inject()
+		if !bytes.Equal(getFile(t, c, env.path("file.bin")), data) {
+			t.Error("the download is not the object")
+		}
+	}
+	for _, f := range []fault{
+		{s3fault.HeadObject, 1, s3fault.ConnError},
+		{s3fault.GetObject, 1, s3fault.LostReply},
+		{s3fault.GetObject, 2, s3fault.SlowDown},
+	} {
+		run("download", f, download)
+	}
+
+	rename := func(t *testing.T, env *testEnv, c *sftp.Client, inject func()) {
+		data := randomData(t, 1000)
+		env.putObject(t, "old.bin", data)
+		inject()
+		if err := c.Rename(env.path("old.bin"), env.path("new.bin")); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if env.objectExists(t, "old.bin") {
+			t.Error("the source is still there")
+		}
+		if !bytes.Equal(env.object(t, "new.bin"), data) {
+			t.Error("the destination is not the source")
+		}
+	}
+	for _, f := range []fault{
+		{s3fault.CopyObject, 1, s3fault.LostReply},
+		// A copy that was not made, reported with 200: taken for a
+		// success, it would have the source deleted.
+		{s3fault.CopyObject, 1, errorIn200},
+		{s3fault.DeleteObject, 1, s3fault.LostReply},
+	} {
+		run("rename", f, rename)
+	}
+
+	run("remove", fault{s3fault.DeleteObject, 1, s3fault.LostReply}, func(t *testing.T, env *testEnv, c *sftp.Client, inject func()) {
+		env.putObject(t, "file.bin", []byte("data"))
+		inject()
+		if err := c.Remove(env.path("file.bin")); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+		if env.objectExists(t, "file.bin") {
+			t.Error("the object is still there")
+		}
+	})
+	run("mkdir", fault{s3fault.PutObject, 1, s3fault.LostReply}, func(t *testing.T, env *testEnv, c *sftp.Client, inject func()) {
+		inject()
+		if err := c.Mkdir(env.path("dir")); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if fi, err := c.Stat(env.path("dir")); err != nil || !fi.IsDir() {
+			t.Errorf("stat of the new directory: %v, %v", fi, err)
+		}
+	})
+	list := func(t *testing.T, env *testEnv, c *sftp.Client, inject func()) {
+		for _, key := range []string{"a.txt", "b.txt", "dir/c.txt"} {
+			env.putObject(t, key, []byte("data"))
+		}
+		inject()
+		infos, err := c.ReadDir("/" + env.bucket)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if got, want := fmt.Sprint(names(infos)), "[a.txt b.txt dir/]"; got != want {
+			t.Errorf("listed %s, want %s", got, want)
+		}
+	}
+	run("list", fault{s3fault.ListObjectsV2, 1, s3fault.LostReply}, list)
+}
+
+// An answer of the storage service to a listing that is cut off is not
+// asked for again by the SDK. The listing fails: it must not be taken for
+// a shorter one.
+func TestS3FaultOfListing(t *testing.T) {
+	env, faults := setupFaults(t)
+	c := env.client(t)
+	for i := range 20 {
+		env.putObject(t, fmt.Sprintf("file-%02d.txt", i), []byte("data"))
+	}
+	// Whole, the answer is of several kilobytes.
+	faults.FailNext(s3fault.ListObjectsV2, 1, s3fault.TruncateBody(1500))
+	infos, err := c.ReadDir("/" + env.bucket)
+	wantStatus(t, "a listing that was cut off", err, sftp.ErrSSHFxFailure)
+	if len(infos) != 0 {
+		t.Errorf("%d entries of a listing that failed", len(infos))
+	}
+	infos, err = c.ReadDir("/" + env.bucket)
+	if err != nil || len(infos) != 20 {
+		t.Errorf("the listing after it: %d entries, %v", len(infos), err)
+	}
+}
+
+// An upload whose parts the storage service does not take fails where the
+// client sees it, and leaves nothing: no object, no multipart upload, and
+// the file that was there before as it was.
+func TestS3FaultOfUpload(t *testing.T) {
+	const multipart = sssftp.DefaultPartSize + 1000
+	for _, tc := range []struct {
+		name string
+		size int
+		op   string
+	}{
+		{"an object", 1000, s3fault.PutObject},
+		{"a part", multipart, s3fault.UploadPart},
+		{"the completion", multipart, s3fault.CompleteMultipartUpload},
+	} {
+		for _, before := range []bool{false, true} {
+			name := tc.name
+			if before {
+				name += ", over a file"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				env, faults := setupFaults(t)
+				c := env.client(t)
+				old := []byte("what was there before")
+				if before {
+					env.putObject(t, "file.bin", old)
+				}
+				faults.SetHook(always(tc.op, s3fault.InternalError))
+
+				f, err := c.Create(env.path("file.bin"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				// A part that failed can already fail a write.
+				_, writeErr := f.ReadFrom(bytes.NewReader(randomData(t, tc.size)))
+				closeErr := f.Close()
+				if writeErr == nil && closeErr == nil {
+					t.Fatal("the upload was reported stored")
+				}
+				if err := closeErr; err != nil {
+					wantStatus(t, "close", err, sftp.ErrSSHFxFailure)
+				}
+				if n := faults.Count(tc.op); n < 3 {
+					t.Errorf("%d requests of %s, want the attempts of the SDK", n, tc.op)
+				}
+				if tc.size == multipart {
+					if n := faults.Count(s3fault.AbortMultipartUpload); n != 1 {
+						t.Errorf("%d aborts, want 1", n)
+					}
+				}
+				if n := env.multipartUploads(t); n != 0 {
+					t.Errorf("%d multipart uploads are left in progress", n)
+				}
+				switch {
+				case before:
+					if got := env.object(t, "file.bin"); !bytes.Equal(got, old) {
+						t.Errorf("the file that was there is now %d bytes", len(got))
+					}
+				case env.objectExists(t, "file.bin"):
+					t.Error("an object was stored by an upload that failed")
+				}
+				eventually(t, "the write event", func() error {
+					evs := env.events.find(sssftp.EventWrite, env.path("file.bin"))
+					if len(evs) == 0 {
+						return errors.New("none")
+					}
+					if evs[len(evs)-1].Err == nil {
+						t.Error("the write event of a failed upload has no error")
+					}
+					return nil
+				})
+			})
+		}
+	}
+}
+
+// A part that the storage service never answers ends when the client goes
+// away, and the upload is aborted.
+func TestS3FaultHangingPart(t *testing.T) {
+	env, faults := setupFaults(t)
+	faults.SetHook(always(s3fault.UploadPart, s3fault.Hang))
+	conn, err := env.dialSSH(env.accessKey, ssh.Password(env.secretKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	c, err := sftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.Create(env.path("file.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := randomData(t, 2*sssftp.DefaultPartSize)
+	go f.ReadFrom(bytes.NewReader(data)) //nolint:errcheck // ends with the connection
+	eventually(t, "a part on its way", func() error {
+		if faults.Count(s3fault.UploadPart) == 0 {
+			return errors.New("none")
+		}
+		return nil
+	})
+	conn.Close()
+	eventually(t, "the abort", func() error {
+		if n := env.multipartUploads(t); n != 0 {
+			return fmt.Errorf("%d multipart uploads in progress", n)
+		}
+		return nil
+	})
+	if env.objectExists(t, "file.bin") {
+		t.Error("an object was stored by an interrupted upload")
+	}
+}
+
+// A download whose stream breaks fails: the client gets no byte that is
+// not of the file, and no end of file before its end. Reading on opens a
+// new stream.
+func TestS3FaultOfDownload(t *testing.T) {
+	env, faults := setupFaults(t)
+	c := env.client(t)
+	data := randomData(t, 300000)
+	env.putObject(t, "file.bin", data)
+
+	faults.FailNext(s3fault.GetObject, 1, s3fault.TruncateBody(100000))
+	f, err := c.Open(env.path("file.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got, err := io.ReadAll(f)
+	wantStatus(t, "a read of a stream that broke", err, sftp.ErrSSHFxFailure)
+	if len(got) > 100000 || !bytes.Equal(got, data[:len(got)]) {
+		t.Errorf("%d bytes were read that are not the start of the file", len(got))
+	}
+	rest, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatalf("reading on: %v", err)
+	}
+	if !bytes.Equal(append(got, rest...), data) {
+		t.Error("what was read is not the file")
+	}
+	if n := faults.Count(s3fault.GetObject); n != 2 {
+		t.Errorf("%d streams, want 2", n)
+	}
+}
+
+// A rename is a copy and a delete. When the copy fails, nothing has
+// changed. When the delete fails, both files are there, and the client is
+// told that the rename failed.
+func TestS3FaultOfRename(t *testing.T) {
+	for _, tc := range []struct {
+		op        string
+		wantNew   bool
+		wantCalls int
+	}{
+		{s3fault.CopyObject, false, 3},
+		{s3fault.DeleteObject, true, 3},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			t.Parallel()
+			env, faults := setupFaults(t)
+			c := env.client(t)
+			data := randomData(t, 1000)
+			env.putObject(t, "old.bin", data)
+			faults.SetHook(always(tc.op, s3fault.InternalError))
+			err := c.Rename(env.path("old.bin"), env.path("new.bin"))
+			wantStatus(t, "rename", err, sftp.ErrSSHFxFailure)
+			if !bytes.Equal(env.object(t, "old.bin"), data) {
+				t.Error("the source is not what it was")
+			}
+			if got := env.objectExists(t, "new.bin"); got != tc.wantNew {
+				t.Errorf("the destination exists: %v, want %v", got, tc.wantNew)
+			}
+			if n := faults.Count(tc.op); n != tc.wantCalls {
+				t.Errorf("%d requests of %s, want %d", n, tc.op, tc.wantCalls)
+			}
+		})
+	}
+}
+
+// A call that is answered at once has S3Timeout to be answered in. When
+// the storage service has done what was asked and the answer does not
+// come, the client is told of a failure, in that time.
+func TestS3FaultTimeoutOfACallThatSucceeded(t *testing.T) {
+	env, faults := setupFaults(t, func(srv *sssftp.Server) { srv.S3Timeout = 500 * time.Millisecond })
+	c := env.client(t)
+	env.putObject(t, "file.bin", []byte("data"))
+	faults.SetHook(always(s3fault.DeleteObject, s3fault.HangReply))
+	start := time.Now()
+	// The client of pkg/sftp tries a failed remove again as the removal
+	// of a directory, and reports what that said.
+	if err := c.Remove(env.path("file.bin")); err == nil {
+		t.Error("a remove whose answer never came succeeded")
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the remove took %s", took)
+	}
+	if env.objectExists(t, "file.bin") {
+		t.Error("the object is still there: the request was not sent")
+	}
+	eventually(t, "the remove event", func() error {
+		evs := env.events.find(sssftp.EventRemove, env.path("file.bin"))
+		if len(evs) == 0 {
+			return errors.New("none")
+		}
+		if evs[0].Err == nil {
+			t.Error("the remove event of a call that timed out has no error")
+		}
+		return nil
+	})
+}

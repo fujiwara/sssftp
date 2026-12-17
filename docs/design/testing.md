@@ -7,6 +7,7 @@
 | Unit tests | Path resolver, upload reordering and part assembly, read window | No |
 | Scenario tests | What runs concurrently, in orders and with failures nobody wrote down. See [below](#scenario-tests) | No |
 | Integration tests | A real `sssftp.Server` on a local port, driven by the `github.com/pkg/sftp` client, against an S3-compatible server | Yes |
+| Fault tests | The same server and storage server, with failures put into the HTTP requests of the S3 clients: a request that is lost, an answer that is lost, an error, a body that is cut off. See [below](#fault-tests) | Yes |
 | Client compatibility run | The reference server, driven by real SFTP client programs. See [below](#client-compatibility-run) | Yes |
 | Load test | Throughput and memory of the reference server under many transfers at once (`bench/run.sh`). Run by hand; a run is written up in [load-test.md](../load-test.md) | Yes |
 | Chaos run | The reference server with connections cut in the middle of transfers and restarts under load, and what is left afterwards (`bench/chaos.sh`). Run by hand. See [below](#chaos-run) | Yes |
@@ -35,6 +36,36 @@ The logic that runs concurrently is where a test of one case says least: the bug
 What depends on time is tested with `testing/synctest`: inside its bubble a timer fires when the test has slept that long, at once and exactly then. So the tests of a draining connection assert the instant it is closed, to the microsecond: a tenth of a second after its last file was closed, later for every reply written meanwhile, no later than a second after it began to wait. The tests of the idle timeout let a request take three hours, and those of `Shutdown` wait two minutes for a transfer, in no time. A goroutine that is left when the test ends, such as a watcher that outlives its connection, fails it.
 
 Two things to know when writing such a test. A mutex is not something the bubble waits for, so a test that deadlocks on one hangs instead of failing. And an event at the very instant a timer fires comes after the timer only if the test has waited for the bubble to settle (`synctest.Wait`) after its sleep, which the scenarios do before every event.
+
+## Fault tests
+
+The scenario tests fail the calls of a fake S3 client, which answers once. What the AWS SDK does with a failure, and what its second attempt meets on a storage service that has done the first, is tested with [s3fault](https://github.com/fujiwara/s3fault): an HTTP transport that is put under the SDK, between the S3 clients of the server and the HTTP client they share, and fails the requests a test names. The others go to the storage server. See [ADR 0045](../ADR/0045-fault-tests-under-the-sdk.md).
+
+- **Tests of one failure** are in `fault_test.go`. `setupFaults` is `setup` with a transport to inject faults with, and logs the requests it saw when the test fails.
+
+  | Test | What must hold |
+  |---|---|
+  | `TestS3FaultThatIsRetried` | A call that fails once is not noticed: the request lost, the answer lost after the storage service did what was asked, throttling, a request body cut off, an error inside a 200 |
+  | `TestS3FaultOfUpload` | An upload the storage service does not take fails at the client and leaves no object and no multipart upload, and the file that was there as it was |
+  | `TestS3FaultHangingPart` | A part that is never answered ends with the connection, and the upload is aborted |
+  | `TestS3FaultOfDownload` | A stream that breaks fails the read with nothing wrong delivered; reading on opens a new stream |
+  | `TestS3FaultOfListing` | A listing whose answer is cut off fails, and is not a shorter listing |
+  | `TestS3FaultOfRename` | A copy that fails changes nothing; a delete that fails leaves both files and is reported |
+  | `TestS3FaultTimeoutOfACallThatSucceeded` | A call that the storage service carried out and never answered fails after `S3Timeout` |
+
+- **All integration tests under a fault.** With `SSSFTP_TEST_S3_FAULT` set, the first attempt of every call to the storage service meets that fault and the second passes, in every test that does not set up the S3 client itself. No test may notice.
+
+  | Value | The first attempt | State |
+  |---|---|---|
+  | `conn-error` | does not reach the storage service | Passes. Runs in CI |
+  | `slow-down` | is answered `503 SlowDown` | Passes. Takes minutes, for the waits between attempts |
+  | `lost-reply` | is carried out, and its answer is lost: every call is made twice | Fails, for [#88](https://github.com/fujiwara/sssftp/issues/88) and [#89](https://github.com/fujiwara/sssftp/issues/89) |
+
+  ```console
+  $ SSSFTP_TEST_S3_FAULT=lost-reply make test-integration-s3rp
+  ```
+
+What they do not reach: the login with an access key, whose S3 client is made without the server's settings, and a connection that stalls in the middle of a body, which the tests of the stall timeout cover.
 
 ## Chaos run
 
@@ -73,6 +104,7 @@ The integration tests read these environment variables and are skipped when the 
 | `SSSFTP_TEST_S3_REGION` | Region. Defaults to `us-east-1` |
 | `SSSFTP_TEST_S3_OTHER_ACCESS_KEY` | Access key ID of another tenant. Enables `TestTenantIsolation` |
 | `SSSFTP_TEST_S3_OTHER_SECRET_KEY` | Secret access key of that tenant |
+| `SSSFTP_TEST_S3_FAULT` | What the first attempt of every call to the storage service meets: `conn-error`, `slow-down` or `lost-reply`. See [Fault tests](#fault-tests) |
 
 Each test creates its own bucket and removes it afterwards.
 
@@ -98,7 +130,7 @@ How to run it and how to add a client is in [clients/README.md](../../clients/RE
 
 | Workflow | When | What |
 |---|---|---|
-| `test` | every push and pull request | Unit and integration tests against versitygw and against s3rp, on each supported Go version |
+| `test` | every push and pull request | Unit and integration tests against versitygw and against s3rp, and once more against versitygw with the first attempt of every call to the storage service failing, on each supported Go version |
 | `clients` | weekly, on demand, and on pull requests that touch `clients/` | The client compatibility run, once per backend |
 | `clients-bump` | weekly and on demand | Bumps the pinned versions of the clients and the backends, as one pull request for a person to approve and merge |
 
