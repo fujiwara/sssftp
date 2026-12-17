@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.1.2](https://github.com/fujiwara/sssftp/compare/v0.1.1...v0.1.2) - 2026-12-17
+
+- Add fault tests that inject failures under the SDK with s3fault by @fujiwara in https://github.com/fujiwara/sssftp/pull/91
+- Check the object when a completion is answered NoSuchUpload by @fujiwara in https://github.com/fujiwara/sssftp/pull/93
+- Accept the multipart upload that a lost answer leaves, and say so by @fujiwara in https://github.com/fujiwara/sssftp/pull/94
+- Tell clients of a failure of the storage service in a fixed text by @fujiwara in https://github.com/fujiwara/sssftp/pull/95
+- Retry a call whose answer was cut off by @fujiwara in https://github.com/fujiwara/sssftp/pull/99
+- Open a download stream again where it broke by @fujiwara in https://github.com/fujiwara/sssftp/pull/100
+- Check an access key with the S3 settings of the Server by @fujiwara in https://github.com/fujiwara/sssftp/pull/102
+- Ask for the streams of a download with If-Match by @fujiwara in https://github.com/fujiwara/sssftp/pull/103
+- Bump the pins of the client run and the test backends by @github-actions[bot] in https://github.com/fujiwara/sssftp/pull/80
+
 ## [v0.1.1](https://github.com/fujiwara/sssftp/compare/v0.1.0...v0.1.1) - 2026-12-09
 
 - Record the host key algorithm in login events by @fujiwara in https://github.com/fujiwara/sssftp/pull/84
