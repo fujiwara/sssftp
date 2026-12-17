@@ -435,3 +435,138 @@ func TestReaderGrowthKeepsTheStreamPosition(t *testing.T) {
 		t.Errorf("GetObject was called %d times, want 2", api.gets)
 	}
 }
+
+// breakingAPI serves ranged reads of one object as streams that break:
+// each gives breakAfter bytes and then fails with breakErr, as long as
+// breaks are left.
+type breakingAPI struct {
+	data       []byte
+	breakAfter int
+	breakErr   error
+	breaks     int
+	ranges     []int // the offsets asked for
+	// onBreak, if set, is called when a stream breaks.
+	onBreak func()
+}
+
+func (a *breakingAPI) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	var off int
+	if _, err := fmt.Sscanf(aws.ToString(in.Range), "bytes=%d-", &off); err != nil {
+		return nil, err
+	}
+	a.ranges = append(a.ranges, off)
+	body := io.Reader(bytes.NewReader(a.data[off:]))
+	if a.breaks > 0 {
+		a.breaks--
+		body = io.MultiReader(io.LimitReader(body, int64(a.breakAfter)), errReader{a.breakErr, a.onBreak})
+	}
+	return &s3.GetObjectOutput{Body: io.NopCloser(body)}, nil
+}
+
+type errReader struct {
+	err    error
+	before func()
+}
+
+func (r errReader) Read([]byte) (int, error) {
+	if r.before != nil {
+		r.before()
+	}
+	return 0, r.err
+}
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "i/o timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
+
+// A stream that breaks is opened again where it had got to, and the
+// download goes on. A read gives up after the streams it may open.
+func TestReaderResumesABrokenStream(t *testing.T) {
+	const size, chunk = 1 << 20, 32 * 1024
+	read := func(t *testing.T, api *breakingAPI, ctx context.Context) ([]byte, int, error) {
+		t.Helper()
+		var streams int
+		var closedErr error
+		r := newReader(ctx, api, "bucket", "key", size, func(_ int64, n int, err error) { streams, closedErr = n, err })
+		// in requests of the size a client makes
+		var got []byte
+		var err error
+		for off := 0; off < size && err == nil; off += chunk {
+			p := make([]byte, chunk)
+			var n int
+			n, err = r.ReadAt(p, int64(off))
+			got = append(got, p[:n]...)
+		}
+		r.Close()
+		if (err == nil) != (closedErr == nil) {
+			t.Errorf("the read ended with %v and the download with %v", err, closedErr)
+		}
+		if streams != len(api.ranges) {
+			t.Errorf("%d streams reported, %d asked for", streams, len(api.ranges))
+		}
+		if !bytes.Equal(got, api.data[:len(got)]) {
+			t.Error("data read differs from the object")
+		}
+		return got, streams, err
+	}
+	broken := errors.New("connection reset by peer")
+
+	t.Run("once", func(t *testing.T) {
+		api := &breakingAPI{data: randomBytes(t, size), breakAfter: 300000, breakErr: broken, breaks: 1}
+		got, _, err := read(t, api, t.Context())
+		if err != nil || len(got) != size {
+			t.Fatalf("read %d bytes, %v", len(got), err)
+		}
+		if want := []int{0, 300000}; !slices.Equal(api.ranges, want) {
+			t.Errorf("streams at %v, want %v", api.ranges, want)
+		}
+	})
+	t.Run("the body ends early without an error", func(t *testing.T) {
+		api := &breakingAPI{data: randomBytes(t, size), breakAfter: 300000, breakErr: io.EOF, breaks: 1}
+		if got, _, err := read(t, api, t.Context()); err != nil || len(got) != size {
+			t.Fatalf("read %d bytes, %v", len(got), err)
+		}
+	})
+	t.Run("again and again, with progress", func(t *testing.T) {
+		// Every stream gives more than a request, so every read ends.
+		api := &breakingAPI{data: randomBytes(t, size), breakAfter: 3 * chunk, breakErr: broken, breaks: 1 << 30}
+		got, streams, err := read(t, api, t.Context())
+		if err != nil || len(got) != size {
+			t.Fatalf("read %d bytes, %v", len(got), err)
+		}
+		if streams < size/(3*chunk) {
+			t.Errorf("%d streams", streams)
+		}
+	})
+	t.Run("more often than a read tries", func(t *testing.T) {
+		// A request needs more than three streams of 100 bytes.
+		api := &breakingAPI{data: randomBytes(t, size), breakAfter: 100, breakErr: broken, breaks: 1 << 30}
+		got, streams, err := read(t, api, t.Context())
+		if !errors.Is(err, sftp.ErrSSHFxFailure) || len(got) != 0 {
+			t.Errorf("read %d bytes, %v", len(got), err)
+		}
+		if want := 1 + streamRetries; streams != want {
+			t.Errorf("%d streams, want %d", streams, want)
+		}
+		if want := []int{0, 100, 200}; !slices.Equal(api.ranges, want) {
+			t.Errorf("streams at %v, want %v", api.ranges, want)
+		}
+	})
+	t.Run("by the stall timeout", func(t *testing.T) {
+		api := &breakingAPI{data: randomBytes(t, size), breakAfter: 300000, breakErr: timeoutError{}, breaks: 1}
+		got, streams, err := read(t, api, t.Context())
+		if !errors.Is(err, sftp.ErrSSHFxFailure) || len(got) >= size || streams != 1 {
+			t.Errorf("read %d bytes with %d streams, %v", len(got), streams, err)
+		}
+	})
+	t.Run("when the connection has ended", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		api := &breakingAPI{data: randomBytes(t, size), breakAfter: 300000, breakErr: broken, breaks: 1, onBreak: cancel}
+		got, streams, err := read(t, api, ctx)
+		if err == nil || len(got) >= size || streams != 1 {
+			t.Errorf("read %d bytes with %d streams, %v", len(got), streams, err)
+		}
+	})
+}

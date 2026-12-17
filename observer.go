@@ -74,8 +74,9 @@ type OperationResult struct {
 	Bytes int64
 	// Streams is the number of streams a read took from the storage
 	// service: GetObject calls. It is one for a file read from start to
-	// end, and one more for every time the client asked for data that is
-	// before, or far ahead of, what the server keeps of the stream. It
+	// end, one more for every time the client asked for data that is
+	// before, or far ahead of, what the server keeps of the stream, and
+	// one more for every stream that broke and was opened again. It
 	// is zero for other operations, and for a file nothing was read of.
 	Streams int
 }

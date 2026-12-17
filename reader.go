@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -133,7 +134,7 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 			r.failed(err)
 			return 0, err
 		}
-		if err := r.fill(max(start, streamPos-r.sz.slack), streamPos); err != nil {
+		if err := r.fillResuming(max(start, streamPos-r.sz.slack), streamPos); err != nil {
 			r.reset()
 			err = sftpError(err)
 			r.failed(err)
@@ -145,7 +146,7 @@ func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 			return 0, err
 		}
 	}
-	if err := r.fill(off, end); err != nil {
+	if err := r.fillResuming(off, end); err != nil {
 		r.reset()
 		err = sftpError(err)
 		r.failed(err)
@@ -190,6 +191,62 @@ func (r *reader) restart(off int64) error {
 	r.body = out.Body
 	r.bufStart = off
 	r.streamStart = off
+	return nil
+}
+
+// streamRetries is how many new streams one read opens in place of a
+// stream that broke, before it fails.
+const streamRetries = 2
+
+// fillResuming is fill, on a stream that is opened again where it broke.
+//
+// The SDK attempts a GetObject again until it has an answer, but the body
+// is read after that, and a connection that is lost in the middle of it
+// is nobody's to retry but the reader's. Without this, one such loss
+// fails a download that may have run for hours.
+func (r *reader) fillResuming(off, end int64) error {
+	err := r.fill(off, end)
+	for range streamRetries {
+		if err == nil || !r.brokenStream(err) {
+			return err
+		}
+		if err := r.resume(); err != nil {
+			return err
+		}
+		err = r.fill(off, end)
+	}
+	return err
+}
+
+// brokenStream reports whether err, of a read of the stream, is one that
+// a new stream can help: not when the connection of the client has ended,
+// and not when the stream was ended by the stall timeout, after which the
+// client has waited long enough.
+func (r *reader) brokenStream(err error) bool {
+	if r.ctx.Err() != nil {
+		return false
+	}
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		return false
+	}
+	return true
+}
+
+// resume opens a new stream where the one that broke had got to. What is
+// buffered stays: to the reads it is the same stream.
+func (r *reader) resume() error {
+	r.body.Close()
+	r.body = nil
+	r.streams++
+	out, err := r.client.GetObject(r.ctx, &s3.GetObjectInput{
+		Bucket: &r.bucket,
+		Key:    &r.key,
+		Range:  new(fmt.Sprintf("bytes=%d-", r.bufStart+int64(r.held))),
+	})
+	if err != nil {
+		return sftpError(err)
+	}
+	r.body = out.Body
 	return nil
 }
 
