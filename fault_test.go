@@ -287,25 +287,45 @@ func TestS3FaultThatIsRetried(t *testing.T) {
 	run("list", fault{s3fault.ListObjectsV2, 1, s3fault.LostReply}, list)
 }
 
-// An answer of the storage service to a listing that is cut off is not
-// asked for again by the SDK. The listing fails: it must not be taken for
-// a shorter one.
+// An answer of the storage service to a listing that is cut off is asked
+// for again. When that does not help, the listing fails: it must not be
+// taken for a shorter one.
 func TestS3FaultOfListing(t *testing.T) {
-	env, faults := setupFaults(t)
-	c := env.client(t)
-	for i := range 20 {
-		env.putObject(t, fmt.Sprintf("file-%02d.txt", i), []byte("data"))
-	}
-	// Whole, the answer is of several kilobytes.
-	faults.FailNext(s3fault.ListObjectsV2, 1, s3fault.TruncateBody(1500))
-	infos, err := c.ReadDir("/" + env.bucket)
-	wantStatus(t, "a listing that was cut off", err, sftp.ErrSSHFxFailure)
-	if len(infos) != 0 {
-		t.Errorf("%d entries of a listing that failed", len(infos))
-	}
-	infos, err = c.ReadDir("/" + env.bucket)
-	if err != nil || len(infos) != 20 {
-		t.Errorf("the listing after it: %d entries, %v", len(infos), err)
+	for _, tc := range []struct {
+		name string
+		cuts int
+		ok   bool
+	}{
+		{"cut off once", 1, true},
+		{"cut off every time", 1000, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, faults := setupFaults(t)
+			c := env.client(t)
+			for i := range 20 {
+				env.putObject(t, fmt.Sprintf("file-%02d.txt", i), []byte("data"))
+			}
+			// Whole, the answer is of several kilobytes.
+			faults.FailNext(s3fault.ListObjectsV2, tc.cuts, s3fault.TruncateBody(1500))
+			infos, err := c.ReadDir("/" + env.bucket)
+			if tc.ok {
+				if err != nil || len(infos) != 20 {
+					t.Errorf("the listing: %d entries, %v", len(infos), err)
+				}
+				if n := faults.Count(s3fault.ListObjectsV2); n != 2 {
+					t.Errorf("%d requests, want 2", n)
+				}
+				return
+			}
+			wantStatus(t, "a listing that was cut off", err, sftp.ErrSSHFxFailure)
+			if len(infos) != 0 {
+				t.Errorf("%d entries of a listing that failed", len(infos))
+			}
+			if n := faults.Count(s3fault.ListObjectsV2); n != 3 {
+				t.Errorf("%d requests, want the attempts of the SDK", n)
+			}
+		})
 	}
 }
 

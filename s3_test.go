@@ -7,11 +7,14 @@ import (
 	"crypto/md5"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
@@ -158,6 +161,63 @@ func TestSFTPErrorHidesTheCause(t *testing.T) {
 	for _, err := range []error{nil, sftp.ErrSSHFxNoSuchFile, errors.New("another error")} {
 		if got := withCause(err); got != err {
 			t.Errorf("withCause(%v) = %v", err, got)
+		}
+	}
+}
+
+// v1Retryer is a retryer of the older kind, which retries nothing.
+type v1Retryer struct{ aws.Retryer }
+
+func (v1Retryer) IsErrorRetryable(error) bool { return false }
+
+// The S3 clients send a call again whose answer was cut off, with the
+// retryer the SDK makes and with one of the embedding program, and within
+// the attempts that are set.
+func TestRetryOfCutOffAnswers(t *testing.T) {
+	cutOff := fmt.Errorf("operation error S3: ListObjectsV2, %w", &smithy.DeserializationError{Err: fmt.Errorf("failed to decode response body, %w", io.ErrUnexpectedEOF)})
+	for name, err := range map[string]error{
+		"an answer that cannot be decoded":        &smithy.DeserializationError{Err: errors.New("expected element type <ListBucketResult>")},
+		"a body that ends early, handed on":       io.ErrUnexpectedEOF,
+		"an error of the API that is not retried": &smithy.GenericAPIError{Code: "AccessDenied"},
+	} {
+		if isCutOffAnswer(err) {
+			t.Errorf("%s was taken for an answer that was cut off", name)
+		}
+	}
+	if !isCutOffAnswer(cutOff) {
+		t.Fatal("an answer that was cut off was not recognized")
+	}
+
+	sess := &Session{Credentials: credentials.NewStaticCredentialsProvider("key", "secret", "")}
+	own := retry.NewStandard()
+	for _, tc := range []struct {
+		name     string
+		st       s3Settings
+		attempts int
+	}{
+		{"the retryer of the SDK", s3Settings{}, retry.DefaultMaxAttempts},
+		{"with a number of attempts", s3Settings{maxAttempts: 5}, 5},
+		{"a retryer of the embedding program", s3Settings{configure: func(o *s3.Options) { o.Retryer = own }}, retry.DefaultMaxAttempts},
+		{"one of the older kind", s3Settings{maxAttempts: 2, configure: func(o *s3.Options) { o.Retryer = v1Retryer{own} }}, 2},
+		{"the adaptive mode", s3Settings{configure: func(o *s3.Options) { o.RetryMode = aws.RetryModeAdaptive }}, retry.DefaultMaxAttempts},
+	} {
+		r := newS3Client(sess, tc.st).Options().Retryer
+		if !r.IsErrorRetryable(cutOff) {
+			t.Errorf("%s: an answer that was cut off is not retried", tc.name)
+		}
+		if got := r.MaxAttempts(); got != tc.attempts {
+			t.Errorf("%s: %d attempts, want %d", tc.name, got, tc.attempts)
+		}
+		if _, ok := r.(aws.RetryerV2); !ok {
+			t.Errorf("%s: the retryer is not of the newer kind", tc.name)
+		}
+		// what the retryer itself decides is left to it
+		throttled := &smithy.GenericAPIError{Code: "SlowDown"}
+		if got, want := r.IsErrorRetryable(throttled), tc.name != "one of the older kind"; got != want {
+			t.Errorf("%s: throttling is retried: %v, want %v", tc.name, got, want)
+		}
+		if r.IsErrorRetryable(&smithy.GenericAPIError{Code: "AccessDenied"}) {
+			t.Errorf("%s: a refusal is retried", tc.name)
 		}
 	}
 }

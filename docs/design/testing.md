@@ -51,7 +51,7 @@ The scenario tests fail the calls of a fake S3 client, which answers once. What 
   | `TestS3FaultCompletionAnsweredNoSuchUpload` | A completion that is answered `NoSuchUpload` has succeeded if the object of the upload is there, and failed if it is not, for an upload and for a copy in parts |
 | `TestS3FaultLostAnswerOfCreateMultipartUpload` | The start of a multipart upload whose answer is lost leaves an upload without parts, and nothing else: the file is stored |
 | `TestS3FaultOfDownload` | A stream that breaks fails the read with nothing wrong delivered; reading on opens a new stream |
-  | `TestS3FaultOfListing` | A listing whose answer is cut off fails, and is not a shorter listing |
+  | `TestS3FaultOfListing` | A listing whose answer is cut off is asked for again; when that does not help it fails, and is not a shorter listing |
   | `TestS3FaultOfRename` | A copy that fails changes nothing; a delete that fails leaves both files and is reported |
   | `TestS3FaultWhatTheClientIsTold` | The client is told a fixed text of a failure of the storage service, and the event says what happened |
 | `TestS3FaultTimeoutOfACallThatSucceeded` | A call that the storage service carried out and never answered fails after `S3Timeout` |

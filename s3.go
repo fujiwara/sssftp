@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -74,7 +75,50 @@ func newS3Client(sess *Session, st s3Settings) *s3.Client {
 		opts.BaseEndpoint = aws.String(sess.Endpoint)
 	}
 	st.apply(&opts)
-	return s3.New(opts)
+	return s3.New(opts, retryCutOffAnswers)
+}
+
+// retryCutOffAnswers makes the retryer of an S3 client, whichever it is,
+// also send a call again whose answer was cut off. It is applied when the
+// SDK has made the retryer that the options ask for, and before it puts
+// the number of attempts of the options on it.
+func retryCutOffAnswers(o *s3.Options) {
+	switch r := o.Retryer.(type) {
+	case nil:
+	case aws.RetryerV2:
+		o.Retryer = cutOffRetryerV2{r}
+	default:
+		o.Retryer = cutOffRetryer{r}
+	}
+}
+
+// cutOffRetryer is a retryer that also retries a call whose answer was cut
+// off.
+type cutOffRetryer struct{ aws.Retryer }
+
+func (r cutOffRetryer) IsErrorRetryable(err error) bool {
+	return isCutOffAnswer(err) || r.Retryer.IsErrorRetryable(err)
+}
+
+// cutOffRetryerV2 is cutOffRetryer for a retryer of the newer kind, which
+// the SDK treats differently.
+type cutOffRetryerV2 struct{ aws.RetryerV2 }
+
+func (r cutOffRetryerV2) IsErrorRetryable(err error) bool {
+	return isCutOffAnswer(err) || r.RetryerV2.IsErrorRetryable(err)
+}
+
+// isCutOffAnswer reports whether err says that the answer to a call ended
+// before it was whole: the connection broke in the middle of the response.
+// The SDK retries a request that got no answer, but not this: to it the
+// answer came, and could not be decoded. The calls whose answers are
+// decoded can all be made again: see ADR 0049.
+//
+// The body of a GetObject is not decoded but handed on, and its end is the
+// reader's to deal with.
+func isCutOffAnswer(err error) bool {
+	_, ok := errors.AsType[*smithy.DeserializationError](err)
+	return ok && errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // isNotFound reports whether err from S3 means the bucket or object does not exist.
