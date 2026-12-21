@@ -109,6 +109,7 @@ The integration tests read these environment variables and are skipped when the 
 | `SSSFTP_TEST_S3_REGION` | Region. Defaults to `us-east-1` |
 | `SSSFTP_TEST_S3_OTHER_ACCESS_KEY` | Access key ID of another tenant. Enables `TestTenantIsolation` |
 | `SSSFTP_TEST_S3_OTHER_SECRET_KEY` | Secret access key of that tenant |
+| `SSSFTP_TEST_UPLOAD_SPOOL` | If set, every test runs with the parts of uploads in files (`Server.UploadSpoolDir`). CI sets it for the run with lost answers, in which every part is read from its file twice |
 | `SSSFTP_TEST_S3_FAULT` | What the first attempt of every call to the storage service meets: `conn-error`, `slow-down` or `lost-reply`. See [Fault tests](#fault-tests) |
 
 Each test creates its own bucket and removes it afterwards.

@@ -65,6 +65,18 @@ When all upload slots are busy, `WriteAt` blocks until one frees up. The SFTP cl
 
 This bounds the buffers of an upload, not the memory of the process: measured, an upload costs 20 to 65 MiB of resident memory with the defaults, the more the larger and faster it is. See [load-test.md](../load-test.md).
 
+### Parts in files
+
+With `Server.UploadSpoolDir` set, the parts are kept in files in that directory in place of memory, and an upload costs 6 to 15 MiB of resident memory where it cost 20 to 55, for 20 to 40% more processor time and, with many uploads at once, about a fifth less throughput ([load-test.md](../load-test.md#upload-parts-in-files)). It is off by default: the gateway then needs no disk, as before. See [ADR 0054](../ADR/0054-upload-parts-in-encrypted-files.md).
+
+- The first megabyte of a file stays in memory. Most files are smaller than that, and are sent as before. A file that grows past it is moved to a file, and the parts after the first are files from their first byte.
+- A part is read from its file when it is sent, again from the start for another attempt.
+- The file is encrypted and authenticated: AES-256-GCM over chunks of 64 KiB, with a key that is made for the part and exists only in memory. A gateway serves several tenants, and their data is not to lie readable on its disk. Each chunk is sealed with its number, and the length of the part is kept in memory, so that a file whose chunks were changed, exchanged or cut off fails the upload when the part is read.
+- The file has no name once it is made, where the system allows that, and so it is gone when the process ends, however it ends. Nothing is to be cleaned up at the start.
+- Data that arrived out of order waits in memory as before.
+- The directory needs room for the parts of all uploads at once: part size × (upload concurrency + 1) for each. A part that cannot be written fails its upload.
+- The directory should be on a disk. On a file system that is kept in memory, the parts cost the memory they were to save. What is written also goes through the page cache of the system, which is memory the system can take back, and not the process's.
+
 Both limits are `Server` settings. The defaults are an upload concurrency of 2 and a reorder buffer of 16 MiB, which with parts of 8 MiB bounds one upload at about 40 MiB: the part being filled, two parts being uploaded, and the reorder buffer. See [ADR 0014](../ADR/0014-upload-buffer-defaults.md).
 
 ## Unsupported write patterns

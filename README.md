@@ -65,6 +65,7 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
 | `-max-open-files` | `32` | Files and directories one connection may have open at once. `0` means no limit |
 | `-max-rename-size` | `5GiB` | Largest file that can be renamed, in bytes or with a unit (`MiB`, `GiB`, `TiB`). Files above 5 GiB are copied in parts on the storage service, and the client waits that long |
 | `-max-uploads` | `0` | Uploads in progress at once on the whole server. `0` means no limit |
+| `-upload-spool-dir` | | Directory in which the parts of uploads are kept in encrypted files, in place of memory. It should be on a disk. Without the flag they are kept in memory |
 | `-idle-timeout` | `10m` | Close a connection with no SFTP request for this long. `0` disables |
 | `-s3-timeout` | `30s` | Bound of each call to S3 that carries no object data (head, list, delete). `0` means no bound |
 | `-s3-stall-timeout` | `5m` | Fail a call to S3 when no byte moves on its connection for this long. `0` means no check |

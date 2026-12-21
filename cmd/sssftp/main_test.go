@@ -190,3 +190,12 @@ func TestHostKeyUpdateFlag(t *testing.T) {
 		t.Errorf("-host-key-update=false: %v, %v", o.hostKeyUpdate, err)
 	}
 }
+
+func TestUploadSpoolDirFlag(t *testing.T) {
+	if o, err := parseOptions(nil); err != nil || o.uploadSpoolDir != "" {
+		t.Errorf("without the flag: %q, %v, want parts in memory", o.uploadSpoolDir, err)
+	}
+	if o, err := parseOptions([]string{"-upload-spool-dir", "/var/spool/sssftp"}); err != nil || o.uploadSpoolDir != "/var/spool/sssftp" {
+		t.Errorf("-upload-spool-dir: %q, %v", o.uploadSpoolDir, err)
+	}
+}

@@ -215,6 +215,26 @@ type Server struct {
 	// in memory per file being uploaded. If zero, DefaultReorderBufferSize
 	// is used.
 	ReorderBufferSize int
+	// UploadSpoolDir, if set, is a directory in which the parts of
+	// uploads are kept in files, in place of memory. An upload then holds
+	// a few megabytes of memory, where it holds its parts otherwise: one
+	// that is being filled and those that are being sent. The directory
+	// needs room for those parts of all uploads at once, and costs
+	// processor time.
+	//
+	// The files are encrypted and authenticated with a key that is made
+	// for each part and kept in memory only, so that nothing readable is
+	// written, and nothing can be read back after the part was sent or
+	// the process has ended. A file that was changed fails its upload.
+	// The files have no names where the system allows it, and are gone
+	// when the process ends. A file of less than 1 MiB is not written
+	// to the directory, and neither is data that arrived out of order
+	// (ReorderBufferSize).
+	//
+	// The directory should be on a disk. In a file system that is kept
+	// in memory, such as tmpfs, the parts cost the memory they were to
+	// save.
+	UploadSpoolDir string
 
 	// MaxRenameSize is the size in bytes of the largest file that can be
 	// renamed. If zero, DefaultMaxRenameSize is used: 5 GiB, which is
@@ -421,8 +441,10 @@ func (s *Server) uploadConfig() uploadConfig {
 			}
 			return size, nil
 		},
-		concurrency:  s.UploadConcurrency,
-		reorderLimit: s.ReorderBufferSize,
+		concurrency:    s.UploadConcurrency,
+		reorderLimit:   s.ReorderBufferSize,
+		spoolDir:       s.UploadSpoolDir,
+		spoolThreshold: spoolThreshold,
 	}
 	if cfg.concurrency <= 0 {
 		cfg.concurrency = DefaultUploadConcurrency
@@ -527,6 +549,11 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	// to report a misconfigured Server before listening.
 	if _, _, err := s.sshConfig(ctx); err != nil {
 		return err
+	}
+	if s.UploadSpoolDir != "" {
+		if err := checkSpoolDir(s.UploadSpoolDir); err != nil {
+			return err
+		}
 	}
 	removeListener, ok := s.shutdown.addListener(l)
 	if !ok {

@@ -91,6 +91,17 @@ The gateway holds no storage credentials. After a login it acts on S3 only with 
 
 SFTP paths are cleaned before they are resolved to a bucket and key, so `..` cannot leave the namespace.
 
+## What is written to disk
+
+Nothing, by default: the data of a transfer is in memory only, for as long as the gateway needs it.
+
+With `UploadSpoolDir`, the parts of uploads in progress are written to files in that directory ([upload.md](upload.md#parts-in-files)). They are encrypted and authenticated with AES-256-GCM, with a key that is made for each part and kept in memory only, and they have no names. So:
+
+- Nothing that reads the disk, a backup or a snapshot can read the data of a tenant, during the upload or after it.
+- After the process has ended there is nothing left to read: the keys are gone, and the files with them.
+- A file that is changed on the disk fails the upload it belongs to.
+- What it does not protect against is what memory is not protected against either: a process that can read the memory of the gateway has the keys.
+
 ## What is logged
 
 - A failed login is an event (`login_failed`) with the user name, the method and the remote address, which goes to the log unless the deployment handles events itself. Never with the password or the offered key. Every single attempt, each key a client offers included, is logged at debug level.

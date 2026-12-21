@@ -299,7 +299,9 @@ type uploadScenario struct {
 	// refuse, whatever else happens: accepting them would store a file
 	// the client did not send.
 	mustFail bool
-	api      *strictUploadAPI
+	// spool says that the parts are kept in files.
+	spool bool
+	api   *strictUploadAPI
 }
 
 type uploadWrite struct {
@@ -420,6 +422,12 @@ func newUploadScenario(c *chooser) *uploadScenario {
 	if c.oneIn(8) {
 		s.closes = 2
 	}
+	// The parts in files, the first from some size on. It is chosen last,
+	// so that the scenarios that were found before stay what they were.
+	if c.oneIn(2) {
+		s.spool = true
+		s.cfg.spoolThreshold = c.n(partSize + 2)
+	}
 	return s
 }
 
@@ -459,7 +467,11 @@ func (s *uploadScenario) run(t *testing.T) {
 		writeFailed       atomic.Bool
 		acceptedAfterFail atomic.Bool
 	)
-	u := newUploader(ctx, s.api, "bucket", "key", s.cfg, func(n int64, err error) {
+	cfg := s.cfg
+	if s.spool {
+		cfg.spoolDir = t.TempDir()
+	}
+	u := newUploader(ctx, s.api, "bucket", "key", cfg, func(n int64, err error) {
 		closeCalls.Add(1)
 		closedN, closedErr = n, err
 	})
@@ -559,6 +571,9 @@ func (s *uploadScenario) run(t *testing.T) {
 	defer api.mu.Unlock()
 	for _, v := range api.violations {
 		t.Errorf("the storage service was misused: %s", v)
+	}
+	if n := u.spoolOpen.Load(); n != 0 {
+		t.Errorf("%d files of parts are open after the upload has ended", n)
 	}
 	if n := closeCalls.Load(); n != 1 {
 		t.Errorf("the end of the upload was reported %d times, want once", n)

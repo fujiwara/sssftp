@@ -26,7 +26,7 @@ The gateway holds no storage credentials of its own. Each SSH connection gets an
 
 The S3 clients of all connections use one HTTP client together, so a connection to the storage service is used again by the next request, whichever SSH connection makes it. A login then costs no connection to the storage service and no TLS handshake. The HTTP client speaks HTTP/1.1, so that every request has a connection to itself, and keeps its idle connections for a minute and a half, as many as were in use at once unless `S3MaxIdleConns` sets a limit. Connections carry no credentials: each request is signed for its user. See [ADR 0042](../ADR/0042-one-http-client-for-all-connections.md).
 
-The gateway keeps no state on local disk. Any number of instances can run behind a layer 4 load balancer as long as they share the SSH host key.
+The gateway keeps no state on local disk. With `UploadSpoolDir` it keeps the parts of uploads in progress there, encrypted with keys that are in memory only, in files that end with the process: nothing an instance needs to find again, or another instance to see ([upload.md](upload.md#parts-in-files)). Any number of instances can run behind a layer 4 load balancer as long as they share the SSH host key.
 
 ## Package layout
 
@@ -67,7 +67,7 @@ err := srv.Serve(ctx, listener)
 - At least one authenticator must be set. An authentication method is offered to clients only when its authenticator is set.
 - `Serve` takes a `net.Listener` so the embedding program controls how connections arrive.
 - `Serve` runs until its context is canceled or `Shutdown` is called. Canceling the context closes the listener and all connections at once, which aborts uploads in progress. `Shutdown` lets them finish. See [below](#shutdown).
-- `UploadConcurrency` and `ReorderBufferSize` tune memory use per upload. See [upload.md](upload.md).
+- `UploadConcurrency` and `ReorderBufferSize` tune memory use per upload, and `UploadSpoolDir` moves the parts of uploads from memory into encrypted files. See [upload.md](upload.md).
 - `MaxRenameSize` is the largest file that can be renamed, 5 GiB by default. See [filesystem.md](filesystem.md#rename).
 - `MaxConnections`, `MaxConnectionsPerAddress`, `MaxConnectionsPerUser`, `IdleTimeout` and `HandshakeTimeout` limit connections. See [below](#limits-on-connections).
 

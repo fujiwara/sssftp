@@ -49,6 +49,7 @@ type options struct {
 	maxOpenFiles   int
 	maxRenameSize  int64
 	maxUploads     int
+	uploadSpoolDir string
 	idleTimeout    time.Duration
 	shutdownWait   time.Duration
 	otel           bool
@@ -88,6 +89,7 @@ func parseOptions(args []string) (*options, error) {
 	fl.IntVar(&o.maxAddrConns, "max-connections-per-address", 0, "connections one client address may have at once, an IPv6 /64 counting as one address; 0 means no limit")
 	fl.IntVar(&o.maxOpenFiles, "max-open-files", sssftp.DefaultMaxOpenFiles, "files and directories one connection may have open at once; 0 means no limit")
 	fl.IntVar(&o.maxUploads, "max-uploads", 0, "uploads in progress at once on the whole server; 0 means no limit")
+	fl.StringVar(&o.uploadSpoolDir, "upload-spool-dir", "", "directory in which the parts of uploads are kept in encrypted files, in place of memory; it should be on a disk. Without the flag they are kept in memory")
 	fl.Func("max-rename-size", "largest file that can be renamed, as a number of bytes or with a unit, such as 100GiB. Files above 5GiB are copied in parts, which takes time in proportion to their size (default 5GiB)", func(v string) (err error) {
 		o.maxRenameSize, err = parseSize(v)
 		return err
@@ -189,6 +191,7 @@ func run(ctx context.Context, args []string) error {
 		MaxRenameSize:            o.maxRenameSize,
 		MaxOpenFiles:             o.maxOpenFiles,
 		MaxUploads:               o.maxUploads,
+		UploadSpoolDir:           o.uploadSpoolDir,
 		IdleTimeout:              o.idleTimeout,
 		S3Timeout:                orDisabled(o.s3Timeout),
 		S3StallTimeout:           orDisabled(o.s3Stall),

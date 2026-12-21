@@ -223,6 +223,10 @@ func setup(t *testing.T, configure ...func(*sssftp.Server)) *testEnv {
 	}
 	// A test that sets up the S3 client itself is left alone: it may count
 	// on what its own client does.
+	// The whole suite with the parts of uploads in files.
+	if os.Getenv(envUploadSpool) != "" && srv.UploadSpoolDir == "" {
+		srv.UploadSpoolDir = t.TempDir()
+	}
 	if fault := os.Getenv(envFault); fault != "" && srv.ConfigureS3 == nil {
 		failFirstAttempts(t, srv, fault)
 	}
