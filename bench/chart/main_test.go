@@ -74,6 +74,10 @@ func TestRun(t *testing.T) {
 		if err := xml.Unmarshal(b, new(struct{})); err != nil {
 			t.Errorf("%s is not well-formed: %v", name, err)
 		}
+		// one column is the higher the better, two the lower
+		if up, down := strings.Count(string(b), "↑ higher is better"), strings.Count(string(b), "↓ lower is better"); up != 1 || down != 2 {
+			t.Errorf("%s says %d times that higher is better and %d times that lower is, want 1 and 2", name, up, down)
+		}
 		if n := strings.Count(string(b), "<path "); n != bars {
 			t.Errorf("%s has %d bars, want %d", name, n, bars)
 		}

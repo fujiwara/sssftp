@@ -31,6 +31,8 @@ type row struct {
 // A metric is one column of panels.
 type metric struct {
 	key, title string
+	// higher says which way is the better one: a longer bar, or a shorter.
+	higher bool
 }
 
 // A figure is a grid of panels: a row for uploads and one for downloads, a
@@ -94,9 +96,9 @@ func run(in, out string) error {
 			desc:   "Bars of throughput, peak memory and processor time of sssftp and SFTPGo, for uploads and downloads with 1, 10, 50 and 100 connections. The figures are in the table that follows.",
 			groups: "connections, and the size of the file of each",
 			metrics: []metric{
-				{"rate", "Throughput, MiB/s"},
-				{"peak", "Peak memory, MiB"},
-				{"cpu", "Processor time, s"},
+				{"rate", "Throughput, MiB/s", true},
+				{"peak", "Peak memory, MiB", false},
+				{"cpu", "Processor time, s", false},
 			},
 			rows: transfers,
 		},
@@ -106,9 +108,9 @@ func run(in, out string) error {
 			desc:   "Bars of files per second, peak memory and processor time of sssftp and SFTPGo, for uploads and downloads of small files over 50 connections. The figures are in the table that follows.",
 			groups: "files of each connection, and their size",
 			metrics: []metric{
-				{"rate", "Files per second"},
-				{"peak", "Peak memory, MiB"},
-				{"cpu", "Processor time, s"},
+				{"rate", "Files per second", true},
+				{"peak", "Peak memory, MiB", false},
+				{"cpu", "Processor time, s", false},
 			},
 			rows: small,
 		},
@@ -246,7 +248,14 @@ func (f figure) svg(th theme) string {
 			max = math.Max(max, r.values[m.key])
 		}
 		step, axisTop := ticks(max)
-		w(`<text x="%.1f" y="50" font-size="12" font-weight="600" fill="%s">%s</text>`, x0, th.text, m.title)
+		// which way is the better one, said with the title: the bars of
+		// one column are the longer the better, those of another the
+		// shorter
+		better := "↓ lower is better"
+		if m.higher {
+			better = "↑ higher is better"
+		}
+		w(`<text x="%.1f" y="50" font-size="12" fill="%s"><tspan font-weight="600">%s</tspan><tspan dx="8" font-size="11" fill="%s">%s</tspan></text>`, x0, th.text, m.title, th.muted, better)
 		for ri, mode := range modes {
 			y0 := float64(top + rowHeight*ri)
 			base := y0 + plotHeight

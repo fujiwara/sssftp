@@ -66,8 +66,10 @@ sends parts of 8 MiB, two at a time in both.
 ## Results
 
 Each figure has a row of panels for uploads and one for downloads, and a
-column for each of three measurements. The tables under them have the
-same medians, and two columns more.
+column for each of three measurements. The title of a column says which
+way is the better one: a higher bar for throughput, a lower one for
+memory and processor time. The tables under them have the same medians,
+and two columns more.
 
 ### One file per connection
 
