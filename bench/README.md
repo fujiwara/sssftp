@@ -70,7 +70,9 @@ flags of `sftpgo portable`, such as `--s3-upload-part-size 8`.
 `bench/compare.sh` does both, three times in turn (`ROUNDS`), and writes
 the medians as the tables of
 [docs/sftpgo-comparison.md](../docs/sftpgo-comparison.md), which has a run
-of it, into `bench/compare/tables.md`. It takes about a quarter of an
+of it, into `bench/compare/tables.md`, and as its figures into `docs/img/`
+(`bench/chart`: SVG files, one for a light and one for a dark page).
+`TABLES_ONLY=1` makes both again from the runs that are kept. It takes about a quarter of an
 hour. It is to be run after a change that may affect performance, and the
 page updated with it ([AGENTS.md](../AGENTS.md)). What to keep in mind when reading the two reports side by side:
 
