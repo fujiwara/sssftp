@@ -5,6 +5,16 @@ does not say whether that is a lot. This page puts the same transfers
 through [SFTPGo](https://github.com/drakkan/sftpgo) with its S3 backend,
 on the same machine, to have something to measure sssftp against.
 
+- [What this page is for](#what-this-page-is-for)
+- [In short](#in-short)
+- [The run](#the-run)
+- [Results](#results): [one file per connection](#one-file-per-connection),
+  [small files](#small-files), [how the figures are measured](#how-the-figures-are-measured)
+- [What it says about sssftp](#what-it-says-about-sssftp)
+- [What it does not say](#what-it-does-not-say)
+
+## What this page is for
+
 **This is a yardstick for tuning sssftp, not a comparison of the two
 servers.** It was run to find where sssftp spends more than an
 established server does for the same work, and that is all it is good
@@ -26,6 +36,18 @@ for:
 A figure here that favours sssftp says that sssftp has no obvious waste
 there. It does not say that SFTPGo is slow.
 
+## In short
+
+What the run below says about sssftp, each with its reasons
+[further down](#what-it-says-about-sssftp):
+
+- Uploads hold as much memory as SFTPGo's: what parts of this size in
+  flight cost.
+- Small uploads are where sssftp was already tuned.
+- Downloads are where sssftp held more than it needed, and with a hundred
+  of them still holds more than SFTPGo.
+- Processor time is not where to look.
+
 ## The run
 
 2026-12-09, on the machine of the load test (16 cores, 15 GiB of memory):
@@ -41,7 +63,18 @@ bound to the loopback interface, without its limit of 20 connections from
 an address, and with its defaults otherwise: parts of 5 MiB where sssftp
 sends parts of 8 MiB, two at a time in both.
 
-One file per connection:
+## Results
+
+Each figure has a row of panels for uploads and one for downloads, and a
+column for each of three measurements. The tables under them have the
+same medians, and two columns more.
+
+### One file per connection
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/sftpgo-comparison-transfers-dark.svg">
+  <img src="img/sftpgo-comparison-transfers.svg" alt="Bars of throughput, peak memory and processor time of sssftp and SFTPGo, for uploads and downloads with 1, 10, 50 and 100 connections. The figures are in the table that follows.">
+</picture>
 
 | Transfers | Connections | File size | Server | Throughput | Peak memory | Per connection | Processor time | Temporary files |
 |---|---|---|---|---|---|---|---|---|
@@ -62,8 +95,14 @@ One file per connection:
 | download | 100 | 16 MiB | sssftp | 860 MiB/s | 545 MiB | 5.3 MiB | 11.2 s | |
 | | | | SFTPGo | 604 MiB/s | 313 MiB | 2.7 MiB | 17.4 s | 1398 MiB |
 
-Small files, 50 connections each transferring its files one after
-another:
+### Small files
+
+50 connections, each transferring its files one after another.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/sftpgo-comparison-small-files-dark.svg">
+  <img src="img/sftpgo-comparison-small-files.svg" alt="Bars of files per second, peak memory and processor time of sssftp and SFTPGo, for uploads and downloads of small files over 50 connections. The figures are in the table that follows.">
+</picture>
 
 | Transfers | Files of each | File size | Server | Files per second | Peak memory | Per connection | Processor time |
 |---|---|---|---|---|---|---|---|
@@ -75,6 +114,8 @@ another:
 | | | | SFTPGo | 394 | 535 MiB | 9.9 MiB | 35.9 s |
 | download | 40 | 1024 KiB | sssftp | 585 | 146 MiB | 2.6 MiB | 21.6 s |
 | | | | SFTPGo | 544 | 136 MiB | 1.9 MiB | 26.0 s |
+
+### How the figures are measured
 
 Peak memory is the peak resident set size of the server process, started
 anew for each row, and per connection is that less the memory of the

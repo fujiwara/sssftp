@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Runs the transfer cases of bench/run.sh against sssftp and against
-# SFTPGo, several times in turn, and writes the medians as the tables of
-# docs/sftpgo-comparison.md. See bench/README.md.
+# SFTPGo, several times in turn, and writes the medians as the tables and
+# the figures of docs/sftpgo-comparison.md. See bench/README.md.
 #
 #   ./bench/compare.sh              three rounds
 #   ROUNDS=5 ./bench/compare.sh
-#   TABLES_ONLY=1 ./bench/compare.sh  the tables again, from the runs kept
+#   TABLES_ONLY=1 ./bench/compare.sh  the tables and the figures again, from
+#                                     the runs kept
 set -euo pipefail
 
 ROUNDS=${ROUNDS:-3}
@@ -92,7 +93,7 @@ medians() {
     echo "| Transfers | Connections | File size | Server | Throughput | Peak memory | Per connection | Processor time | Temporary files |"
     echo "|---|---|---|---|---|---|---|---|---|"
     # mode conns mib | server | seconds rate idle peak cpu temp per-connection
-    medians results 3 6 7 | awk -F'\t' '{
+    medians results 3 6 7 | tee "$OUT/medians.results.tsv" | awk -F'\t' '{
         name = ($4 == "sftpgo") ? "SFTPGo" : "sssftp"
         first = ($4 == "sssftp")
         temp = ($10 > 0) ? sprintf("%d MiB", $10) : ""
@@ -103,7 +104,7 @@ medians() {
     echo "| Transfers | Files of each | File size | Server | Files per second | Peak memory | Per connection | Processor time |"
     echo "|---|---|---|---|---|---|---|---|"
     # mode conns files kib | server | seconds rate idle peak cpu temp per-connection
-    medians small 4 7 8 | awk -F'\t' '{
+    medians small 4 7 8 | tee "$OUT/medians.small.tsv" | awk -F'\t' '{
         name = ($5 == "sftpgo") ? "SFTPGo" : "sssftp"
         first = ($5 == "sssftp")
         printf "| %s | %s | %s | %s | %d | %d MiB | %.1f MiB | %.1f s |\n",
@@ -112,3 +113,6 @@ medians() {
 } | sed 's/|  |/| |/g; s/|  |/| |/g' > "$OUT/tables.md"
 cat "$OUT/tables.md"
 echo "tables: $OUT/tables.md" >&2
+
+# The figures of the page, of the same medians.
+go run ./bench/chart "$OUT" docs/img
