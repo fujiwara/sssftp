@@ -200,6 +200,48 @@ without end, and the gateway was a fifth slower than with a client per
 connection. So there is no limit unless a deployment sets one
 (`S3MaxIdleConns`).
 
+## Upload parts in files
+
+With `UploadSpoolDir` the parts of uploads are kept in encrypted files in
+place of memory ([design/upload.md](design/upload.md#parts-in-files)). A
+run on 2026-12-21, the commit after `bede55c`, on the machine above with
+the directory on its disk (LVM on an SSD, ext4): the cases of one file per
+connection, three rounds, without and with the directory in turn, the
+medians.
+
+| Uploads | File size | Parts | Throughput | Peak memory | Per connection | Processor time |
+|---|---|---|---|---|---|---|
+| 1 | 1024 MiB | in memory | 136 MiB/s | 71 MiB | 54.0 MiB | 13.2 s |
+| | | in files | 134 MiB/s | 32 MiB | 15.0 MiB | 16.8 s |
+| 10 | 128 MiB | in memory | 432 MiB/s | 388 MiB | 37.1 MiB | 10.5 s |
+| | | in files | 349 MiB/s | 92 MiB | 7.5 MiB | 14.9 s |
+| 50 | 32 MiB | in memory | 387 MiB/s | 1357 MiB | 26.8 MiB | 13.9 s |
+| | | in files | 312 MiB/s | 331 MiB | 6.3 MiB | 19.3 s |
+| 100 | 16 MiB | in memory | 474 MiB/s | 2074 MiB | 20.6 MiB | 15.5 s |
+| | | in files | 366 MiB/s | 591 MiB | 5.7 MiB | 18.9 s |
+
+**An upload then costs 6 to 15 MiB**, about what a download costs, where
+it cost 20 to 55 MiB. **It costs 20 to 40% more processor time**: the
+encryption, and reading each part back. **Throughput with ten uploads or
+more was about a fifth lower**, and that of a single upload the same. The
+throughput varied much from round to round on that day, with both: a round
+of ten uploads in memory made 226 MiB/s and another 468 MiB/s. Downloads
+and the uploads of small files, which stay in memory, were as without the
+directory.
+
+The memory is the resident memory of the process. What is written to the
+files passes through the page cache, which the system can take back but a
+memory limit of a container counts; how low such a limit can be set was
+not measured. Nor was a slow disk: this one wrote faster than the uploads
+came in.
+
+To run it again, with a directory on the disk that is to be measured:
+
+```console
+$ IDLE_CASES="" CHURN_CASES="" ./bench/run.sh
+$ IDLE_CASES="" CHURN_CASES="" GATEWAY_FLAGS="-upload-spool-dir /var/tmp/spool" ./bench/run.sh
+```
+
 ## What it does not show
 
 - A connection with several files open at once.

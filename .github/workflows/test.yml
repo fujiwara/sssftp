@@ -48,9 +48,11 @@ jobs:
         run: |
           make test-integration
 
-      # every call is carried out, its answer is lost, and it is made again
-      - name: Test with lost answers (s3rp)
+      # every call is carried out, its answer is lost, and it is made again;
+      # with the parts of uploads in files, which are then read twice
+      - name: Test with lost answers and upload parts in files (s3rp)
         env:
           SSSFTP_TEST_S3_FAULT: lost-reply
+          SSSFTP_TEST_UPLOAD_SPOOL: "1"
         run: |
           make test-integration-s3rp

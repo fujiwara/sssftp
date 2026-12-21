@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -49,13 +50,19 @@ type uploadConfig struct {
 	partSizer    func(partNumber int) (int, error)
 	concurrency  int
 	reorderLimit int
+	// spoolDir, if set, is where parts are kept in files instead of in
+	// memory: Server.UploadSpoolDir. The first part is moved there when
+	// it is larger than spoolThreshold.
+	spoolDir       string
+	spoolThreshold int
 }
 
 // uploader receives the writes of one SFTP file handle and streams them to S3.
 //
 // Writes can arrive out of order. Data ahead of the contiguous position waits
 // in memory until the gap before it is filled. Contiguous data is cut into
-// parts of a multipart upload. A file smaller than one part is sent with a
+// parts of a multipart upload, which are held in memory, or in files if
+// there is a directory for them (spoolFile). A file smaller than one part is sent with a
 // single PutObject.
 type uploader struct {
 	ctx    context.Context
@@ -75,6 +82,10 @@ type uploader struct {
 	mu           sync.Mutex
 	pos          int64            // contiguous position: bytes received without a gap
 	part         []byte           // the part being filled
+	partOpen     bool             // a part is being filled
+	partLen      int              // its length, in memory or in its file
+	partFile     *spoolFile       // its file, if it is kept in one
+	spoolOpen    atomic.Int32     // the files of parts that are open
 	partCap      int              // the size at which it is full
 	pending      map[int64][]byte // chunks ahead of pos, keyed by offset
 	pendingBytes int
@@ -160,7 +171,7 @@ func (u *uploader) WriteAt(p []byte, off int64) (int, error) {
 // appendData adds contiguous data, uploading parts as they fill up.
 func (u *uploader) appendData(data []byte) error {
 	for len(data) > 0 {
-		if u.part == nil {
+		if !u.partOpen {
 			// Before the size of another part is asked for: a PartSizer
 			// is promised part numbers up to MaxParts.
 			if u.partNum >= maxParts {
@@ -186,26 +197,87 @@ func (u *uploader) appendData(data []byte) error {
 				// other parts are allocated whole.
 				size = min(size, firstPartInitialSize)
 			}
-			u.part = make([]byte, 0, size)
+			u.partOpen, u.partLen = true, 0
+			if u.cfg.spoolDir != "" && u.partNum > 0 {
+				if err := u.spool(); err != nil {
+					return err
+				}
+			} else {
+				u.part = make([]byte, 0, size)
+			}
 		}
-		n := min(u.partCap-len(u.part), len(data))
-		if need := len(u.part) + n; need > cap(u.part) {
-			// doubling, so that all the copying is less than the part
-			grown := make([]byte, len(u.part), min(u.partCap, max(need, 2*cap(u.part))))
-			copy(grown, u.part)
-			u.part = grown
+		n := min(u.partCap-u.partLen, len(data))
+		if u.partFile == nil && u.cfg.spoolDir != "" && u.partLen+n > u.cfg.spoolThreshold {
+			if err := u.spool(); err != nil {
+				return err
+			}
 		}
-		u.part = append(u.part, data[:n]...)
+		if u.partFile != nil {
+			if err := u.partFile.write(data[:n]); err != nil {
+				return spoolError(err)
+			}
+		} else {
+			if need := len(u.part) + n; need > cap(u.part) {
+				// doubling, so that all the copying is less than the part
+				grown := make([]byte, len(u.part), min(u.partCap, max(need, 2*cap(u.part))))
+				copy(grown, u.part)
+				u.part = grown
+			}
+			u.part = append(u.part, data[:n]...)
+		}
+		u.partLen += n
 		u.pos += int64(n)
 		u.received.Store(u.pos)
 		data = data[n:]
-		if len(u.part) == u.partCap {
+		if u.partLen == u.partCap {
 			if err := u.flushPart(); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// spool moves the part being filled to a file.
+func (u *uploader) spool() error {
+	f, err := newSpoolFile(u.cfg.spoolDir)
+	if err != nil {
+		return spoolError(err)
+	}
+	u.spoolOpen.Add(1)
+	if err := f.write(u.part); err != nil {
+		u.closeSpool(f)
+		return spoolError(err)
+	}
+	u.partFile, u.part = f, nil
+	return nil
+}
+
+func (u *uploader) closeSpool(f *spoolFile) {
+	f.close()
+	u.spoolOpen.Add(-1)
+}
+
+// spoolError is the failure of an upload whose part could not be kept in a
+// file. The client is not told of the directory.
+func spoolError(err error) error {
+	return &storageError{msg: "the upload could not be buffered", cause: err}
+}
+
+// takePart ends the part being filled and returns it as the body of a
+// request, and what releases it.
+func (u *uploader) takePart() (io.ReadSeeker, func(), error) {
+	f, part := u.partFile, u.part
+	u.part, u.partFile, u.partOpen, u.partLen = nil, nil, false, 0
+	if f == nil {
+		return bytes.NewReader(part), func() {}, nil
+	}
+	body, err := f.body()
+	if err != nil {
+		u.closeSpool(f)
+		return nil, nil, spoolError(err)
+	}
+	return body, func() { u.closeSpool(f) }, nil
 }
 
 // flushPart starts uploading the current part. It blocks while all upload
@@ -225,22 +297,27 @@ func (u *uploader) flushPart() error {
 		u.uploadID = aws.ToString(out.UploadId)
 	}
 	u.partNum++
-	num, body := u.partNum, u.part
-	u.part = nil
+	num := u.partNum
+	body, release, err := u.takePart()
+	if err != nil {
+		return err
+	}
 
 	select {
 	case u.sem <- struct{}{}:
 	case <-u.uploadCtx.Done():
+		release()
 		return sftpError(u.uploadCtx.Err())
 	}
 	u.wg.Go(func() {
+		defer release()
 		defer func() { <-u.sem }()
 		out, err := u.client.UploadPart(u.uploadCtx, &s3.UploadPartInput{
 			Bucket:     &u.bucket,
 			Key:        &u.key,
 			UploadId:   &u.uploadID,
 			PartNumber: &num,
-			Body:       bytes.NewReader(body),
+			Body:       body,
 		})
 		u.resMu.Lock()
 		defer u.resMu.Unlock()
@@ -288,7 +365,10 @@ func (u *uploader) fail(err error) error {
 			UploadId: &u.uploadID,
 		})
 	}
-	u.part = nil
+	if u.partFile != nil {
+		u.closeSpool(u.partFile)
+	}
+	u.part, u.partFile, u.partOpen, u.partLen = nil, nil, false, 0
 	u.pending = nil
 	u.pendingBytes = 0
 	return err
@@ -331,18 +411,22 @@ func (u *uploader) finish() error {
 		return u.fail(errGap)
 	}
 	if u.uploadID == "" {
-		_, err := u.client.PutObject(u.uploadCtx, &s3.PutObjectInput{
+		body, release, err := u.takePart()
+		if err != nil {
+			return u.fail(err)
+		}
+		_, err = u.client.PutObject(u.uploadCtx, &s3.PutObjectInput{
 			Bucket: &u.bucket,
 			Key:    &u.key,
-			Body:   bytes.NewReader(u.part),
+			Body:   body,
 		})
-		u.part = nil
+		release()
 		if err != nil {
 			return u.fail(sftpError(err))
 		}
 		return nil
 	}
-	if len(u.part) > 0 {
+	if u.partLen > 0 {
 		if err := u.flushPart(); err != nil {
 			return u.fail(err)
 		}
