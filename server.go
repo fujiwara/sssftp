@@ -234,6 +234,13 @@ type Server struct {
 	// The directory should be on a disk. In a file system that is kept
 	// in memory, such as tmpfs, the parts cost the memory they were to
 	// save.
+	//
+	// Serve makes the directory if it is not there, for the user of the
+	// process only (mode 0700). With a directory that is there and that
+	// others than its owner can use, Serve fails: they could not read
+	// the parts, but the directory is to be the gateway's own. That
+	// rules out a shared directory such as /tmp itself; name one below
+	// it.
 	UploadSpoolDir string
 
 	// MaxRenameSize is the size in bytes of the largest file that can be
@@ -551,7 +558,7 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		return err
 	}
 	if s.UploadSpoolDir != "" {
-		if err := checkSpoolDir(s.UploadSpoolDir); err != nil {
+		if err := prepareSpoolDir(s.UploadSpoolDir); err != nil {
 			return err
 		}
 	}

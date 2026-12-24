@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 )
 
 const (
@@ -200,8 +201,23 @@ func (b *spoolBody) Seek(offset int64, whence int) (int64, error) {
 	return offset, nil
 }
 
-// checkSpoolDir reports whether parts can be kept in dir.
-func checkSpoolDir(dir string) error {
+// prepareSpoolDir makes dir if it is not there, for the user of the
+// process only, and reports whether parts can be kept in it. A directory
+// that others than its owner can use is an error: the parts in it are not
+// readable to them, but they can see how many there are and fill the
+// disk.
+func prepareSpoolDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("sssftp: UploadSpoolDir: %w", err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("sssftp: UploadSpoolDir: %w", err)
+	}
+	// the bits say nothing of who can use a directory on Windows
+	if mode := info.Mode().Perm(); mode&0o077 != 0 && runtime.GOOS != "windows" {
+		return fmt.Errorf("sssftp: UploadSpoolDir: %s has mode %04o, which lets others than its owner use it; it must be a directory for the gateway only (mode 0700)", dir, mode)
+	}
 	s, err := newSpoolFile(dir)
 	if err != nil {
 		return fmt.Errorf("sssftp: UploadSpoolDir: %w", err)

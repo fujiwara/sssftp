@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ const envUploadSpool = "SSSFTP_TEST_UPLOAD_SPOOL"
 // With a directory for the parts of uploads, files of every size arrive
 // as they were sent, and nothing is left in the directory.
 func TestUploadWithPartsInFiles(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "spool") // made by Serve
 	env, faults := setupFaults(t, func(srv *sssftp.Server) { srv.UploadSpoolDir = dir })
 	c := env.client(t)
 	for name, size := range map[string]int{
@@ -53,18 +54,52 @@ func TestUploadWithPartsInFiles(t *testing.T) {
 
 // A Server whose directory for the parts cannot be written to does not
 // start.
-func TestUploadSpoolDirThatIsMissing(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+func TestUploadSpoolDir(t *testing.T) {
+	serve := func(dir string) error {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		srv := &sssftp.Server{
+			HostKeys:              []ssh.Signer{newSigner(t)},
+			PasswordAuthenticator: &sssftp.AccessKeyAuthenticator{},
+			UploadSpoolDir:        dir,
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return srv.Serve(ctx, l)
 	}
-	defer l.Close()
-	srv := &sssftp.Server{
-		HostKeys:              []ssh.Signer{newSigner(t)},
-		PasswordAuthenticator: &sssftp.AccessKeyAuthenticator{},
-		UploadSpoolDir:        filepath.Join(t.TempDir(), "missing"),
-	}
-	if err := srv.Serve(context.Background(), l); err == nil || !strings.Contains(err.Error(), "UploadSpoolDir") {
-		t.Errorf("Serve returned %v", err)
-	}
+	refused := func(err error) bool { return err != nil && strings.Contains(err.Error(), "UploadSpoolDir") }
+
+	t.Run("that cannot be made", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := serve(filepath.Join(file, "below")); !refused(err) {
+			t.Errorf("Serve returned %v", err)
+		}
+	})
+	t.Run("that is missing", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "missing")
+		if err := serve(dir); refused(err) {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("that others can use", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("no such modes")
+		}
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := serve(dir); !refused(err) || !strings.Contains(err.Error(), "0755") {
+			t.Errorf("Serve returned %v", err)
+		}
+	})
 }

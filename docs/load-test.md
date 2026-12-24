@@ -239,7 +239,7 @@ To run it again, with a directory on the disk that is to be measured:
 
 ```console
 $ IDLE_CASES="" CHURN_CASES="" ./bench/run.sh
-$ IDLE_CASES="" CHURN_CASES="" GATEWAY_FLAGS="-upload-spool-dir /var/tmp/spool" ./bench/run.sh
+$ IDLE_CASES="" CHURN_CASES="" GATEWAY_FLAGS="-upload-spool-dir /var/tmp/sssftp-spool" ./bench/run.sh
 ```
 
 ## What it does not show

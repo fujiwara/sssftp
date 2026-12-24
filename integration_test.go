@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -225,7 +226,8 @@ func setup(t *testing.T, configure ...func(*sssftp.Server)) *testEnv {
 	// on what its own client does.
 	// The whole suite with the parts of uploads in files.
 	if os.Getenv(envUploadSpool) != "" && srv.UploadSpoolDir == "" {
-		srv.UploadSpoolDir = t.TempDir()
+		// made by Serve, for the user of the tests only
+		srv.UploadSpoolDir = filepath.Join(t.TempDir(), "spool")
 	}
 	if fault := os.Getenv(envFault); fault != "" && srv.ConfigureS3 == nil {
 		failFirstAttempts(t, srv, fault)
