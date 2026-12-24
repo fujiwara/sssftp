@@ -248,24 +248,20 @@ func TestPrepareSpoolDir(t *testing.T) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	check := func(dir string, wantOpen bool) {
+	check := func(dir string) {
 		t.Helper()
-		open, err := prepareSpoolDir(dir)
-		if err != nil {
+		if err := prepareSpoolDir(dir); err != nil {
 			t.Fatal(err)
-		}
-		if runtime.GOOS != "windows" && open != wantOpen {
-			t.Errorf("%s: open = %v, want %v", dir, open, wantOpen)
 		}
 		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 			t.Errorf("the check left %d files", len(entries))
 		}
 	}
-	check(dir, false)
+	check(dir)
 
 	// a directory that is not there is made, for the owner only
 	made := filepath.Join(dir, "a", "b")
-	check(made, false)
+	check(made)
 	for _, d := range []string{made, filepath.Dir(made)} {
 		info, err := os.Stat(d)
 		if err != nil {
@@ -276,25 +272,46 @@ func TestPrepareSpoolDir(t *testing.T) {
 		}
 	}
 
-	// one that is there is used as it is
-	shared := filepath.Join(dir, "shared")
-	if err := os.Mkdir(shared, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []os.FileMode{0o750, 0o705, 0o777 | os.ModeSticky} {
-		if err := os.Chmod(shared, mode); err != nil {
-			t.Fatal(err)
-		}
-		check(shared, true)
-	}
-
 	file := filepath.Join(dir, "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range []string{file, filepath.Join(file, "below")} {
-		if _, err := prepareSpoolDir(d); err == nil {
+		if err := prepareSpoolDir(d); err == nil {
 			t.Errorf("no error for %s, which cannot be a directory", d)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	// one that only its owner can use, and in which this process cannot
+	// write, is refused at the start and not at the first upload
+	if os.Geteuid() != 0 {
+		closed := filepath.Join(dir, "closed")
+		if err := os.Mkdir(closed, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		if err := prepareSpoolDir(closed); err == nil {
+			t.Error("no error for a directory in which no file can be made")
+		}
+	}
+
+	// one that is there and open to others is refused, and left as it is
+	shared := filepath.Join(dir, "shared")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []os.FileMode{0o750, 0o701, 0o777 | os.ModeSticky} {
+		if err := os.Chmod(shared, mode); err != nil {
+			t.Fatal(err)
+		}
+		err := prepareSpoolDir(shared)
+		if err == nil || !strings.Contains(err.Error(), "others") {
+			t.Errorf("mode %v: %v", mode, err)
+		}
+		if info, _ := os.Stat(shared); info.Mode().Perm() != mode.Perm() {
+			t.Errorf("mode %v was changed to %v", mode, info.Mode())
 		}
 	}
 }

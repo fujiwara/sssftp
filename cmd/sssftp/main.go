@@ -89,7 +89,7 @@ func parseOptions(args []string) (*options, error) {
 	fl.IntVar(&o.maxAddrConns, "max-connections-per-address", 0, "connections one client address may have at once, an IPv6 /64 counting as one address; 0 means no limit")
 	fl.IntVar(&o.maxOpenFiles, "max-open-files", sssftp.DefaultMaxOpenFiles, "files and directories one connection may have open at once; 0 means no limit")
 	fl.IntVar(&o.maxUploads, "max-uploads", 0, "uploads in progress at once on the whole server; 0 means no limit")
-	fl.StringVar(&o.uploadSpoolDir, "upload-spool-dir", "", "directory in which the parts of uploads are kept in encrypted files, in place of memory; it should be on a disk and for the gateway only, and is made with mode 0700 if it is not there. Without the flag they are kept in memory")
+	fl.StringVar(&o.uploadSpoolDir, "upload-spool-dir", "", "directory in which the parts of uploads are kept in encrypted files, in place of memory; it should be on a disk and for the gateway only, is made with mode 0700 if it is not there, and is refused if others can use it. Without the flag they are kept in memory")
 	fl.Func("max-rename-size", "largest file that can be renamed, as a number of bytes or with a unit, such as 100GiB. Files above 5GiB are copied in parts, which takes time in proportion to their size (default 5GiB)", func(v string) (err error) {
 		o.maxRenameSize, err = parseSize(v)
 		return err

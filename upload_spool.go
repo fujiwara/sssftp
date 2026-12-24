@@ -202,26 +202,26 @@ func (b *spoolBody) Seek(offset int64, whence int) (int64, error) {
 }
 
 // prepareSpoolDir makes dir if it is not there, for the user of the
-// process only, and reports whether parts can be kept in it. open is true
-// for a directory that others than its owner can use: the parts in it are
-// not readable to them, but they can see how many there are and fill the
+// process only, and reports whether parts can be kept in it. A directory
+// that others than its owner can use is an error: the parts in it are not
+// readable to them, but they can see how many there are and fill the
 // disk.
-func prepareSpoolDir(dir string) (open bool, err error) {
+func prepareSpoolDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return false, fmt.Errorf("sssftp: UploadSpoolDir: %w", err)
-	}
-	s, err := newSpoolFile(dir)
-	if err != nil {
-		return false, fmt.Errorf("sssftp: UploadSpoolDir: %w", err)
-	}
-	s.close()
-	// the bits say nothing of who can use a directory on Windows
-	if runtime.GOOS == "windows" {
-		return false, nil
+		return fmt.Errorf("sssftp: UploadSpoolDir: %w", err)
 	}
 	info, err := os.Stat(dir)
 	if err != nil {
-		return false, fmt.Errorf("sssftp: UploadSpoolDir: %w", err)
+		return fmt.Errorf("sssftp: UploadSpoolDir: %w", err)
 	}
-	return info.Mode().Perm()&0o077 != 0, nil
+	// the bits say nothing of who can use a directory on Windows
+	if mode := info.Mode().Perm(); mode&0o077 != 0 && runtime.GOOS != "windows" {
+		return fmt.Errorf("sssftp: UploadSpoolDir: %s has mode %04o, which lets others than its owner use it; it must be a directory for the gateway only (mode 0700)", dir, mode)
+	}
+	s, err := newSpoolFile(dir)
+	if err != nil {
+		return fmt.Errorf("sssftp: UploadSpoolDir: %w", err)
+	}
+	s.close()
+	return nil
 }
