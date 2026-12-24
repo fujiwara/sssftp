@@ -34,7 +34,9 @@ func TestNumber(t *testing.T) {
 }
 
 // The figures are written for both kinds of cases and both pages, are
-// well-formed, and have a bar for every median of the three columns.
+// well-formed, and have a bar for every median of the three columns: of
+// three servers in one figure, and of the two that the medians of the
+// other have, with no place in the legend for the third.
 func TestRun(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
 	write := func(name, content string) {
@@ -44,12 +46,16 @@ func TestRun(t *testing.T) {
 	}
 	write("medians.results.tsv", strings.Join([]string{
 		"upload\t1\t1024\tsssftp\t7\t148\t17\t70\t12.8\t0\t53",
+		"upload\t1\t1024\tsssftp-files\t7\t141\t17\t32\t17\t14\t15",
 		"upload\t1\t1024\tsftpgo\t7\t149\t40\t88\t14.4\t1024\t46",
 		"download\t1\t1024\tsssftp\t5.6\t188\t17\t30\t10\t0\t13",
+		"download\t1\t1024\tsssftp-files\t5.6\t176\t17\t30\t10.6\t0\t13",
 		"download\t1\t1024\tsftpgo\t6\t173\t40\t56\t15.8\t1023\t16",
 		"upload\t10\t128\tsssftp\t3\t539\t17\t401\t10.6\t0\t38.4",
+		"upload\t10\t128\tsssftp-files\t3\t402\t17\t92\t14.9\t97\t7.5",
 		"upload\t10\t128\tsftpgo\t3\t474\t40\t403\t14\t1280\t36.3",
 		"download\t10\t128\tsssftp\t1.4\t921\t17\t87\t7.8\t0\t7",
+		"download\t10\t128\tsssftp-files\t1.4\t817\t17\t90\t7.6\t0\t7.3",
 		"download\t10\t128\tsftpgo\t2.4\t580\t40\t130\t14.3\t1276\t9",
 	}, "\n")+"\n")
 	write("medians.small.tsv", strings.Join([]string{
@@ -62,8 +68,8 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, bars := range map[string]int{
-		"sftpgo-comparison-transfers.svg":        24,
-		"sftpgo-comparison-transfers-dark.svg":   24,
+		"sftpgo-comparison-transfers.svg":        36,
+		"sftpgo-comparison-transfers-dark.svg":   36,
 		"sftpgo-comparison-small-files.svg":      12,
 		"sftpgo-comparison-small-files-dark.svg": 12,
 	} {
@@ -80,6 +86,16 @@ func TestRun(t *testing.T) {
 		}
 		if n := strings.Count(string(b), "<path "); n != bars {
 			t.Errorf("%s has %d bars, want %d", name, n, bars)
+		}
+		servers := 2
+		if bars == 36 {
+			servers = 3
+		}
+		if n := strings.Count(string(b), `<rect x="`); n != servers {
+			t.Errorf("%s has %d servers in its legend, want %d", name, n, servers)
+		}
+		if files := strings.Contains(string(b), ">sssftp, upload parts in files<"); files != (bars == 36) {
+			t.Errorf("%s: the server with the parts in files is in the legend: %v", name, files)
 		}
 	}
 	if b, _ := os.ReadFile(filepath.Join(out, "sftpgo-comparison-small-files.svg")); !strings.Contains(string(b), ">of 1 MiB<") || !strings.Contains(string(b), ">of 64 KiB<") {

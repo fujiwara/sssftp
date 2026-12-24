@@ -248,7 +248,7 @@ func (f figure) svg(th theme) string {
 		shown = append(shown, i)
 		w(`<rect x="%.1f" y="14" width="12" height="12" rx="3" fill="%s"/>`, x, th.series[i])
 		w(`<text x="%.1f" y="24.5" font-size="12" fill="%s">%s</text>`, x+18, th.text, serverNames[i])
-		x += 18 + 6.6*float64(len(serverNames[i])) + 22
+		x += 18 + 6*float64(len(serverNames[i])) + 22
 	}
 	for mi, m := range f.metrics {
 		x0 := float64(left) + panel*float64(mi) + gutter

@@ -32,7 +32,7 @@ It is structured as a library that server implementers embed, plus a reference s
 ### Performance: `bench/`
 
 - A change that may affect speed or memory is measured before it is merged: how data is buffered, copied or sent, what is allocated per connection or per file, how the storage service is called, what a login or a request costs. When in doubt, measure.
-- `bench/run.sh` measures sssftp by itself. `bench/compare.sh` runs the same transfers through SFTPGo as well, several times in turn, and writes the medians as the tables of `docs/sftpgo-comparison.md` and as its figures (`docs/img/`).
+- `bench/run.sh` measures sssftp by itself. `bench/compare.sh` runs the same transfers through sssftp with the parts of uploads in files and through SFTPGo as well, several times in turn, and writes the medians as the tables of `docs/sftpgo-comparison.md` and as its figures (`docs/img/`).
 - After such a change, run `bench/compare.sh` and update `docs/sftpgo-comparison.md` in the same PR: the tables, the figures, the commit and date of the run, and what the run says about sssftp. If a figure got worse, say so and why it is accepted, or fix it.
 - That page is a yardstick for tuning sssftp, not a comparison of the two servers. Keep it so: no claim that one server is better, and the caveats stay.
 - Update `docs/load-test.md` too where its figures or its advice on sizing change.

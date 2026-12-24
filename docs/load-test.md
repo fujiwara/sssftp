@@ -235,7 +235,11 @@ memory limit of a container counts; how low such a limit can be set was
 not measured. Nor was a slow disk: this one wrote faster than the uploads
 came in.
 
-To run it again, with a directory on the disk that is to be measured:
+The comparison with SFTPGo has run both ways since
+([sftpgo-comparison.md](sftpgo-comparison.md)), and is where these figures
+are kept up to date.
+
+To run it by itself, with a directory on the disk that is to be measured:
 
 ```console
 $ IDLE_CASES="" CHURN_CASES="" ./bench/run.sh
