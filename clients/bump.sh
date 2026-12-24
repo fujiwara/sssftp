@@ -14,12 +14,15 @@ mise --cd .. install --quiet
 mise install --quiet
 eval "$(mise env --shell bash)"
 
-# replace every OLD with NEW on the lines of FILE matching the regexp LINE
-replace() { # FILE LINE OLD NEW
+# replace every OLD with NEW on the lines of FILE matching the regexp LINE,
+# and report it as a change of WHAT
+replace() { # WHAT FILE LINE OLD NEW
+    local what=$1
+    shift
     [ "$3" = "$4" ] && return
     LINE=$2 OLD=$3 NEW=$4 perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g if /$ENV{LINE}/' "$1"
     grep -E -- "$2" "$1" | grep -qF -- "$4" || { echo "$1: could not replace $3 with $4" >&2; exit 1; }
-    echo "  $(basename "$1"): $3 -> $4"
+    echo "  $what: $3 -> $4"
 }
 
 # the later of two versions
@@ -42,7 +45,7 @@ bump_mise() { # FILE
         latest=$(mise latest "$tool" 2>/dev/null)
         [ -n "$latest" ] || { echo "no release found for $tool" >&2; exit 1; }
         # never back to a release older than the pin
-        replace "$file" "^\"?$(sed 's/[.+]/\\&/g' <<<"$tool")\"? = " "$current" "$(newer "$current" "$latest")"
+        replace "$tool" "$file" "^\"?$(sed 's/[.+]/\\&/g' <<<"$tool")\"? = " "$current" "$(newer "$current" "$latest")"
     done
 }
 echo "==> clients/mise.toml"
@@ -60,7 +63,7 @@ pypi_settled() {
 }
 bump_pypi() { # FILE PACKAGE VERSION
     current=$(sed -n "s/.*\"$2==\([^\"]*\)\".*/\1/p" "$1")
-    replace "$1" '^# dependencies' "$2==$current" "$2==$(newer "$current" "$3")"
+    replace "$2 ($(basename "$1"))" "$1" '^# dependencies' "$2==$current" "$2==$(newer "$current" "$3")"
 }
 bump_pypi lib/paramiko_client.py paramiko "$(pypi_settled paramiko)"
 
@@ -82,7 +85,7 @@ if [ "$old_version" != "$new_version" ] && [ "$(newer "$old_version" "$new_versi
     # SourceForge publishes no SHA-256: this pins what it serves today
     sum=$(curl -fsSL "https://sourceforge.net/projects/winscp/files/WinSCP/$new_version/WinSCP-$new_version-Portable.zip/download" | sha256sum | cut -d' ' -f1)
     for def in defs/winscp.yml defs/winscp-direct.yml; do
-        replace "$def" '^ +[0-9a-f]{64} ' "$(grep -oE '^ +[0-9a-f]{64} ' "$def" | tr -d ' ')" "$sum"
-        replace "$def" 'WinSCP' "$old_version" "$new_version"
+        replace "WinSCP sha256 ($(basename "$def"))" "$def" '^ +[0-9a-f]{64} ' "$(grep -oE '^ +[0-9a-f]{64} ' "$def" | tr -d ' ')" "$sum"
+        replace "WinSCP ($(basename "$def"))" "$def" 'WinSCP' "$old_version" "$new_version"
     done
 fi
