@@ -75,6 +75,7 @@ With `Server.UploadSpoolDir` set, the parts are kept in files in that directory 
 - The file has no name once it is made, where the system allows that, and so it is gone when the process ends, however it ends. Nothing is to be cleaned up at the start.
 - Data that arrived out of order waits in memory as before.
 - The directory needs room for the parts of all uploads at once: part size × (upload concurrency + 1) for each. A part that cannot be written fails its upload.
+- `Serve` makes the directory if it is not there, with mode 0700. One that is there is used as it is, and if others than its owner can use it, that is a warning in the log and not an error. See [ADR 0055](../ADR/0055-directory-of-upload-parts.md).
 - The directory should be on a disk. On a file system that is kept in memory, the parts cost the memory they were to save. What is written also goes through the page cache of the system, which is memory the system can take back, and not the process's.
 
 Both limits are `Server` settings. The defaults are an upload concurrency of 2 and a reorder buffer of 16 MiB, which with parts of 8 MiB bounds one upload at about 40 MiB: the part being filled, two parts being uploaded, and the reorder buffer. See [ADR 0014](../ADR/0014-upload-buffer-defaults.md).

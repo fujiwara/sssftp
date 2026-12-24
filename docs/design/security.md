@@ -100,6 +100,7 @@ With `UploadSpoolDir`, the parts of uploads in progress are written to files in 
 - Nothing that reads the disk, a backup or a snapshot can read the data of a tenant, during the upload or after it.
 - After the process has ended there is nothing left to read: the keys are gone, and the files with them.
 - A file that is changed on the disk fails the upload it belongs to.
+- Others who can use the directory cannot read the parts, but where a file could not be removed from the directory they see that it is there, how large and since when, and they can fill the disk. So the directory is made for the user of the gateway only, and one that is open to others is warned about at the start ([ADR 0055](../ADR/0055-directory-of-upload-parts.md)).
 - What it does not protect against is what memory is not protected against either: a process that can read the memory of the gateway has the keys.
 
 ## What is logged

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -242,15 +243,58 @@ func TestUploaderWithoutASpoolDirectory(t *testing.T) {
 	}
 }
 
-func TestCheckSpoolDir(t *testing.T) {
+func TestPrepareSpoolDir(t *testing.T) {
 	dir := t.TempDir()
-	if err := checkSpoolDir(dir); err != nil {
-		t.Error(err)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-		t.Errorf("the check left %d files", len(entries))
+	check := func(dir string, wantOpen bool) {
+		t.Helper()
+		open, err := prepareSpoolDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && open != wantOpen {
+			t.Errorf("%s: open = %v, want %v", dir, open, wantOpen)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("the check left %d files", len(entries))
+		}
 	}
-	if err := checkSpoolDir(filepath.Join(dir, "missing")); err == nil {
-		t.Error("no error for a directory that does not exist")
+	check(dir, false)
+
+	// a directory that is not there is made, for the owner only
+	made := filepath.Join(dir, "a", "b")
+	check(made, false)
+	for _, d := range []string{made, filepath.Dir(made)} {
+		info, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+			t.Errorf("%s was made with mode %o", d, info.Mode().Perm())
+		}
+	}
+
+	// one that is there is used as it is
+	shared := filepath.Join(dir, "shared")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []os.FileMode{0o750, 0o705, 0o777 | os.ModeSticky} {
+		if err := os.Chmod(shared, mode); err != nil {
+			t.Fatal(err)
+		}
+		check(shared, true)
+	}
+
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{file, filepath.Join(file, "below")} {
+		if _, err := prepareSpoolDir(d); err == nil {
+			t.Errorf("no error for %s, which cannot be a directory", d)
+		}
 	}
 }

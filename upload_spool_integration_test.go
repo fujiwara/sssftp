@@ -3,9 +3,11 @@ package sssftp_test
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -53,18 +55,63 @@ func TestUploadWithPartsInFiles(t *testing.T) {
 
 // A Server whose directory for the parts cannot be written to does not
 // start.
-func TestUploadSpoolDirThatIsMissing(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+func TestUploadSpoolDir(t *testing.T) {
+	serve := func(dir string) (string, error) {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		var logs bytes.Buffer
+		srv := &sssftp.Server{
+			HostKeys:              []ssh.Signer{newSigner(t)},
+			PasswordAuthenticator: &sssftp.AccessKeyAuthenticator{},
+			UploadSpoolDir:        dir,
+			Logger:                slog.New(slog.NewTextHandler(&logs, nil)),
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err = srv.Serve(ctx, l)
+		return logs.String(), err
 	}
-	defer l.Close()
-	srv := &sssftp.Server{
-		HostKeys:              []ssh.Signer{newSigner(t)},
-		PasswordAuthenticator: &sssftp.AccessKeyAuthenticator{},
-		UploadSpoolDir:        filepath.Join(t.TempDir(), "missing"),
-	}
-	if err := srv.Serve(context.Background(), l); err == nil || !strings.Contains(err.Error(), "UploadSpoolDir") {
-		t.Errorf("Serve returned %v", err)
-	}
+	const warning = "can be used by others"
+
+	t.Run("that cannot be made", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := serve(filepath.Join(file, "below")); err == nil || !strings.Contains(err.Error(), "UploadSpoolDir") {
+			t.Errorf("Serve returned %v", err)
+		}
+	})
+	t.Run("that is missing", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "missing")
+		logs, err := serve(dir)
+		if err != nil && strings.Contains(err.Error(), "UploadSpoolDir") {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Error(err)
+		}
+		if strings.Contains(logs, warning) {
+			t.Errorf("a warning for a directory that was made: %s", logs)
+		}
+	})
+	t.Run("that others can use", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("no such modes")
+		}
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		logs, err := serve(dir)
+		if err != nil && strings.Contains(err.Error(), "UploadSpoolDir") {
+			t.Fatal(err)
+		}
+		if !strings.Contains(logs, warning) {
+			t.Errorf("no warning: %s", logs)
+		}
+	})
 }
