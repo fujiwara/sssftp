@@ -128,8 +128,9 @@ start_gateway() {
 }
 # What the gateway keeps in files it has deleted and still holds open, in
 # MiB, sampled until the gateway is gone: the peak is left in temp.peak.
-# sssftp has none. SFTPGo passes transfers through such files, and what is
-# in them does not count as its memory.
+# sssftp has none unless it keeps the parts of uploads in files
+# (-upload-spool-dir). SFTPGo passes transfers through such files. What is
+# in them does not count as the memory of the process.
 watch_temp() {
     local pid=$gateway_pid peak=0 bytes
     echo 0 > "$WORK/temp.peak"

@@ -15,6 +15,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -24,7 +25,7 @@ import (
 type row struct {
 	mode   string // upload or download
 	label  [2]string
-	server string // sssftp or sftpgo
+	server string // sssftp, sssftp-files or sftpgo
 	values map[string]float64
 }
 
@@ -46,18 +47,22 @@ type figure struct {
 type theme struct {
 	suffix                               string
 	surface, text, muted, grid, baseline string
-	series                               [2]string // sssftp, SFTPGo
+	series                               [3]string // as servers
 }
 
-// The colors are the first two of a palette whose neighbours can be told
-// apart with any kind of color vision, stepped for each surface.
+// The colors are the first three of a palette of which any two can be
+// told apart with any kind of color vision, stepped for each surface.
+// SFTPGo has the second, as it had before sssftp had two bars.
 var themes = []theme{
-	{"", "#ffffff", "#191919", "#666666", "#e7e7e7", "#b4b4b4", [2]string{"#257de0", "#f47230"}},
-	{"-dark", "#191919", "#efefef", "#9c9c9c", "#303030", "#5c5c5c", [2]string{"#338ced", "#e76624"}},
+	{"", "#ffffff", "#191919", "#666666", "#e7e7e7", "#b4b4b4", [3]string{"#257de0", "#00b894", "#f47230"}},
+	{"-dark", "#191919", "#efefef", "#9c9c9c", "#303030", "#5c5c5c", [3]string{"#338ced", "#00a888", "#e76624"}},
 }
 
-var servers = [2]string{"sssftp", "sftpgo"}
-var serverNames = [2]string{"sssftp", "SFTPGo"}
+// The servers of a run, in the order of their bars: sssftp as it is by
+// default, sssftp with the parts of uploads in files (UploadSpoolDir), and
+// SFTPGo. A figure has those that its medians have.
+var servers = [3]string{"sssftp", "sssftp-files", "sftpgo"}
+var serverNames = [3]string{"sssftp", "sssftp, upload parts in files", "SFTPGo"}
 
 func main() {
 	if len(os.Args) != 3 {
@@ -92,8 +97,8 @@ func run(in, out string) error {
 	figures := []figure{
 		{
 			file:   "sftpgo-comparison-transfers",
-			title:  "One file per connection: sssftp and SFTPGo",
-			desc:   "Bars of throughput, peak memory and processor time of sssftp and SFTPGo, for uploads and downloads with 1, 10, 50 and 100 connections. The figures are in the table that follows.",
+			title:  "One file per connection: sssftp, without and with the parts of uploads in files, and SFTPGo",
+			desc:   "Bars of throughput, peak memory and processor time of sssftp, of sssftp with the parts of uploads in files, and of SFTPGo, for uploads and downloads with 1, 10, 50 and 100 connections. The figures are in the table that follows.",
 			groups: "connections, and the size of the file of each",
 			metrics: []metric{
 				{"rate", "Throughput, MiB/s", true},
@@ -104,8 +109,8 @@ func run(in, out string) error {
 		},
 		{
 			file:   "sftpgo-comparison-small-files",
-			title:  "Small files over 50 connections: sssftp and SFTPGo",
-			desc:   "Bars of files per second, peak memory and processor time of sssftp and SFTPGo, for uploads and downloads of small files over 50 connections. The figures are in the table that follows.",
+			title:  "Small files over 50 connections: sssftp, without and with the parts of uploads in files, and SFTPGo",
+			desc:   "Bars of files per second, peak memory and processor time of sssftp, of sssftp with the parts of uploads in files, and of SFTPGo, for uploads and downloads of small files over 50 connections. The figures are in the table that follows.",
 			groups: "files of each connection, and their size",
 			metrics: []metric{
 				{"rate", "Files per second", true},
@@ -235,10 +240,15 @@ func (f figure) svg(th theme) string {
 	w(`<rect width="%d" height="%d" rx="6" fill="%s"/>`, width, height, th.surface)
 	// the legend
 	x := float64(left)
-	for i, name := range serverNames {
+	var shown []int // the servers that have medians
+	for i, server := range servers {
+		if !slices.ContainsFunc(f.rows, func(r row) bool { return r.server == server }) {
+			continue
+		}
+		shown = append(shown, i)
 		w(`<rect x="%.1f" y="14" width="12" height="12" rx="3" fill="%s"/>`, x, th.series[i])
-		w(`<text x="%.1f" y="24.5" font-size="12" fill="%s">%s</text>`, x+18, th.text, name)
-		x += 84
+		w(`<text x="%.1f" y="24.5" font-size="12" fill="%s">%s</text>`, x+18, th.text, serverNames[i])
+		x += 18 + 6*float64(len(serverNames[i])) + 22
 	}
 	for mi, m := range f.metrics {
 		x0 := float64(left) + panel*float64(mi) + gutter
@@ -269,16 +279,17 @@ func (f figure) svg(th theme) string {
 				w(`<text x="%.1f" y="%.1f" text-anchor="end" fill="%s">%s</text>`, x0-6, y+3.5, th.muted, number(v))
 			}
 			slot := plotWidth / float64(len(groups))
-			bar := math.Min(22, (slot-14)/2)
+			bar := math.Min(22, (slot-14)/float64(len(shown)))
+			bars := float64(len(shown))*(bar+2) - 2
 			for gi, g := range groups {
 				center := x0 + slot*(float64(gi)+0.5)
-				for si, server := range servers {
-					v, ok := value(mode, g, server, m.key)
+				for n, si := range shown {
+					v, ok := value(mode, g, servers[si], m.key)
 					if !ok {
 						continue
 					}
-					// two bars with the surface between them
-					bx := center - bar - 1 + float64(si)*(bar+2)
+					// the bars with the surface between them
+					bx := center - bars/2 + float64(n)*(bar+2)
 					h := math.Max(v/axisTop*plotHeight, 1)
 					r := math.Min(4, h)
 					w(`<path d="M%.1f %.1fV%.1fa%.1f %.1f 0 0 1 %.1f -%.1fH%.1fa%.1f %.1f 0 0 1 %.1f %.1fV%.1fZ" fill="%s"/>`,
