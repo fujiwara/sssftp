@@ -1,5 +1,14 @@
 # Changelog
 
+## [v0.1.3](https://github.com/fujiwara/sssftp/compare/v0.1.2...v0.1.3) - 2026-12-24
+
+- Add figures to the comparison with SFTPGo by @fujiwara in https://github.com/fujiwara/sssftp/pull/104
+- Add an option to keep upload parts in encrypted files by @fujiwara in https://github.com/fujiwara/sssftp/pull/107
+- Make the directory of upload parts, and refuse one that others can use by @fujiwara in https://github.com/fujiwara/sssftp/pull/109
+- Name what was bumped in the output of clients/bump.sh by @fujiwara in https://github.com/fujiwara/sssftp/pull/110
+- Bump the pins of the client run and the test backends by @github-actions[bot] in https://github.com/fujiwara/sssftp/pull/108
+- Measure the comparison with SFTPGo again, with the parts of uploads in files by @fujiwara in https://github.com/fujiwara/sssftp/pull/111
+
 ## [v0.1.2](https://github.com/fujiwara/sssftp/compare/v0.1.1...v0.1.2) - 2026-12-17
 
 - Add fault tests that inject failures under the SDK with s3fault by @fujiwara in https://github.com/fujiwara/sssftp/pull/91
