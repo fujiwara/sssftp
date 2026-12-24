@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs the transfer cases of bench/run.sh against sssftp and against
-# SFTPGo, several times in turn, and writes the medians as the tables and
+# Runs the transfer cases of bench/run.sh against sssftp, against sssftp
+# with the parts of uploads in files, and against SFTPGo, several times in
+# turn, and writes the medians as the tables and
 # the figures of docs/sftpgo-comparison.md. See bench/README.md.
 #
 #   ./bench/compare.sh              three rounds
@@ -25,12 +26,21 @@ else
     ROUNDS=0
 fi
 
-# The two servers in turn, so that whatever changes on the machine during
-# the run changes for both.
+# What is run: sssftp as it is by default, sssftp with the parts of
+# uploads in encrypted files (-upload-spool-dir), and SFTPGo.
+SERVERS="sssftp sssftp-files sftpgo"
+# The directory of the parts is in that of the run, which is made anew for
+# every run: on the disk of the repository, and made by the gateway.
+SPOOL=$(pwd)/bench/work/spool
+
+# The servers in turn, so that whatever changes on the machine during the
+# run changes for all.
 for round in $(seq 1 "$ROUNDS"); do
-    for server in sssftp sftpgo; do
+    for server in $SERVERS; do
         echo "==> round $round of $ROUNDS: $server" >&2
-        IDLE_CASES="" CHURN_CASES="" SERVER=$server ./bench/run.sh > "$OUT/$server.$round.log" 2>&1 ||
+        flags=""
+        [ "$server" = sssftp-files ] && flags="-upload-spool-dir $SPOOL"
+        IDLE_CASES="" CHURN_CASES="" SERVER=${server%-files} GATEWAY_FLAGS=$flags ./bench/run.sh > "$OUT/$server.$round.log" 2>&1 ||
             { echo "the run failed: see $OUT/$server.$round.log" >&2; exit 1; }
         cp bench/work/results.tsv "$OUT/$server.$round.results.tsv"
         cp bench/work/small.tsv "$OUT/$server.$round.small.tsv"
@@ -38,16 +48,19 @@ for round in $(seq 1 "$ROUNDS"); do
     done
 done
 
-# The same number of runs of both servers, and of both kinds of cases: a
+# The same number of runs of every server, and of both kinds of cases: a
 # run that failed leaves fewer, and medians of unequal numbers of runs
 # would compare nothing.
 runs=$(find "$OUT" -name 'sssftp.*.results.tsv' | wc -l)
-for kept in sssftp.*.results.tsv sssftp.*.small.tsv sftpgo.*.results.tsv sftpgo.*.small.tsv; do
-    n=$(find "$OUT" -name "$kept" | wc -l)
-    if [ "$n" != "$runs" ] || [ "$n" = 0 ]; then
-        echo "$n files $kept are kept in $OUT, and $runs runs of sssftp: run the comparison again" >&2
-        exit 1
-    fi
+for server in $SERVERS; do
+    for kind in results small; do
+        kept="$server.*.$kind.tsv"
+        n=$(find "$OUT" -name "$kept" | wc -l)
+        if [ "$n" != "$runs" ] || [ "$n" = 0 ]; then
+            echo "$n files $kept are kept in $OUT, and $runs runs of sssftp: run the comparison again" >&2
+            exit 1
+        fi
+    done
 done
 
 # medians KIND KEYS IDLE PEAK: for each case (the first KEYS columns) and
@@ -59,7 +72,7 @@ done
 # difference of two medians.
 medians() {
     local kind=$1 keys=$2 idle=$3 peak=$4 server
-    for server in sssftp sftpgo; do
+    for server in $SERVERS; do
         cat "$OUT/$server".*."$kind".tsv | awk -F'\t' -v OFS='\t' -v idle="$idle" -v peak="$peak" '
             { print $0, ($peak - $idle) / $2 }' | awk -F'\t' -v keys="$keys" -v server="$server" '
             {
@@ -88,27 +101,28 @@ medians() {
 }
 
 {
-    echo "$(cat "$OUT/date"), $runs rounds, the two servers in turn; the medians. $(sed 's/^Server: //; s/\.$//' "$OUT/sssftp.version") and $(sed 's/^Server: //; s/\.$//' "$OUT/sftpgo.version")."
+    echo "$(cat "$OUT/date"), $runs rounds, the servers in turn; the medians. $(sed 's/^Server: //; s/\.$//' "$OUT/sssftp.version") and $(sed 's/^Server: //; s/\.$//' "$OUT/sftpgo.version")."
     echo
     echo "| Transfers | Connections | File size | Server | Throughput | Peak memory | Per connection | Processor time | Temporary files |"
     echo "|---|---|---|---|---|---|---|---|---|"
     # mode conns mib | server | seconds rate idle peak cpu temp per-connection
     medians results 3 6 7 | tee "$OUT/medians.results.tsv" | awk -F'\t' '{
-        name = ($4 == "sftpgo") ? "SFTPGo" : "sssftp"
+        name = ($4 == "sftpgo") ? "SFTPGo" : ($4 == "sssftp-files") ? "sssftp, parts in files" : "sssftp"
         first = ($4 == "sssftp")
         temp = ($10 > 0) ? sprintf("%d MiB", $10) : ""
         printf "| %s | %s | %s | %s | %d MiB/s | %d MiB | %.1f MiB | %.1f s | %s |\n",
             first ? $1 : "", first ? $2 : "", first ? $3 " MiB" : "", name, $6, $8, $11, $9, temp
     }'
     echo
-    echo "| Transfers | Files of each | File size | Server | Files per second | Peak memory | Per connection | Processor time |"
-    echo "|---|---|---|---|---|---|---|---|"
+    echo "| Transfers | Files of each | File size | Server | Files per second | Peak memory | Per connection | Processor time | Temporary files |"
+    echo "|---|---|---|---|---|---|---|---|---|"
     # mode conns files kib | server | seconds rate idle peak cpu temp per-connection
     medians small 4 7 8 | tee "$OUT/medians.small.tsv" | awk -F'\t' '{
-        name = ($5 == "sftpgo") ? "SFTPGo" : "sssftp"
+        name = ($5 == "sftpgo") ? "SFTPGo" : ($5 == "sssftp-files") ? "sssftp, parts in files" : "sssftp"
         first = ($5 == "sssftp")
-        printf "| %s | %s | %s | %s | %d | %d MiB | %.1f MiB | %.1f s |\n",
-            first ? $1 : "", first ? $3 : "", first ? $4 " KiB" : "", name, $7, $9, $12, $10
+        temp = ($11 > 0) ? sprintf("%d MiB", $11) : ""
+        printf "| %s | %s | %s | %s | %d | %d MiB | %.1f MiB | %.1f s | %s |\n",
+            first ? $1 : "", first ? $3 : "", first ? $4 " KiB" : "", name, $7, $9, $12, $10, temp
     }'
 } | sed 's/|  |/| |/g; s/|  |/| |/g' > "$OUT/tables.md"
 cat "$OUT/tables.md"
