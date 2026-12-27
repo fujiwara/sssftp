@@ -73,6 +73,8 @@ func (b *bucket) take(n int64, now time.Time) time.Duration {
 // as the connections of a user, can have one of its own.
 type rateGroup struct {
 	upload, download bucket
+	// operations is of SFTP operations, not of bytes.
+	operations bucket
 	// conns is the number of connections that have joined, guarded by
 	// the mutex of the rateGroups it is in.
 	conns int
@@ -90,7 +92,7 @@ type rateGroups struct {
 // of the connection that joined last, for all of them: a bucket has one
 // rate. leave takes the connection out again; a group without connections
 // is not kept.
-func (g *rateGroups) join(name string, upload, download int64) (group *rateGroup, leave func()) {
+func (g *rateGroups) join(name string, upload, download, operations int64) (group *rateGroup, leave func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	group = g.groups[name]
@@ -105,6 +107,7 @@ func (g *rateGroups) join(name string, upload, download int64) (group *rateGroup
 	now := time.Now()
 	group.upload.setRate(upload, now)
 	group.download.setRate(download, now)
+	group.operations.setRate(operations, now)
 	return group, func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -166,6 +169,11 @@ func (t *throttle) upload(n int) (time.Duration, bool) {
 // download is upload for bytes that are sent to the client.
 func (t *throttle) download(n int) (time.Duration, bool) {
 	return t.wait(n, func(g *rateGroup) *bucket { return &g.download })
+}
+
+// operation waits until another operation may begin.
+func (t *throttle) operation() (time.Duration, bool) {
+	return t.wait(1, func(g *rateGroup) *bucket { return &g.operations })
 }
 
 // wait takes n from the bucket of every group, one after another, and

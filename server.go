@@ -798,12 +798,11 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	// Shutdown that has stopped waiting.
 	connGoneCtx, connGone := context.WithCancel(ctx)
 	defer connGone()
-	// What slows the transfers of the connection down: the rates of its
-	// tenant. A tenant without rates has a group too, since a later
+	// What slows the connection down: the rates of its tenant. A tenant without rates has a group too, since a later
 	// login can bring some.
 	var slow *throttle
 	if sess.Tenant != "" {
-		rates, leave := s.limits.tenantRates.join(sess.Tenant, sess.TenantLimits.UploadBytesPerSecond, sess.TenantLimits.DownloadBytesPerSecond)
+		rates, leave := s.limits.tenantRates.join(sess.Tenant, sess.TenantLimits.UploadBytesPerSecond, sess.TenantLimits.DownloadBytesPerSecond, int64(sess.TenantLimits.OperationsPerSecond))
 		defer leave()
 		slow = &throttle{groups: []*rateGroup{rates}, done: connGoneCtx.Done()}
 	}

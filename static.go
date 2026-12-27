@@ -35,6 +35,8 @@ type StaticTenantLimits struct {
 	// Bytes in a second, over all transfers of the tenant.
 	UploadBytesPerSecond   int64 `json:"upload_bytes_per_second,omitempty"`
 	DownloadBytesPerSecond int64 `json:"download_bytes_per_second,omitempty"`
+	// Operations begun in a second, over all connections of the tenant.
+	OperationsPerSecond int `json:"operations_per_second,omitempty"`
 }
 
 // StaticS3 is the S3 access configuration of a StaticUser.

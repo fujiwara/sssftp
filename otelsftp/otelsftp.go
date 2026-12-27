@@ -138,8 +138,8 @@ func NewObserver(opts ...Option) (*Observer, error) {
 		metric.WithUnit("{stream}")); err != nil {
 		return nil, err
 	}
-	if o.throttled, err = meter.Float64Counter("sssftp.transfer.throttled",
-		metric.WithDescription("Time that limits on the rate of transfers held reads and writes of files up, counted when the file is closed."),
+	if o.throttled, err = meter.Float64Counter("sssftp.operation.throttled",
+		metric.WithDescription("Time that operations waited for the rates of their tenants: to begin, and for reads and writes the time the transfer was held up. Counted when the operation ends."),
 		metric.WithUnit("s")); err != nil {
 		return nil, err
 	}
@@ -194,15 +194,16 @@ func (o *Observer) OperationStarted(ctx context.Context, op *sssftp.Operation) (
 		set := metric.WithAttributes(keyOperation.String(op.Name), keyOutcome.String(outcome))
 		o.operations.Add(ctx, 1, set)
 		o.duration.Record(ctx, time.Since(start).Seconds(), set)
+		if res.Throttled > 0 {
+			o.throttled.Add(ctx, res.Throttled.Seconds(), metric.WithAttributes(keyOperation.String(op.Name)))
+		}
 		switch op.Name {
 		case sssftp.OpRead:
 			o.bytes.Add(ctx, res.Bytes, metric.WithAttributes(keyDirection.String("read")))
 			o.readStreams.Add(ctx, int64(res.Streams))
-			o.throttled.Add(ctx, res.Throttled.Seconds(), metric.WithAttributes(keyDirection.String("read")))
 			span.SetAttributes(keyBytes.Int64(res.Bytes), keyStreams.Int(res.Streams))
 		case sssftp.OpWrite:
 			o.bytes.Add(ctx, res.Bytes, metric.WithAttributes(keyDirection.String("write")))
-			o.throttled.Add(ctx, res.Throttled.Seconds(), metric.WithAttributes(keyDirection.String("write")))
 			span.SetAttributes(keyBytes.Int64(res.Bytes))
 		}
 		if res.Throttled > 0 {

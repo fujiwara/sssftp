@@ -41,6 +41,19 @@ type TenantLimits struct {
 	// last, for all its connections, and not those of each session as
 	// with the limits above: a rate is shared.
 	DownloadBytesPerSecond int64
+	// OperationsPerSecond is how many operations the tenant may begin in
+	// a second, over all its connections: what an Observer is told of
+	// as an Operation, but for a change of attributes, which is ignored.
+	// An open of a file or a directory is one, whatever is read or
+	// written of it afterwards, a stat is one, and so is a removal or a
+	// rename. An operation past the rate waits. As with the rates of
+	// bytes, a second of it can be used at once, and the rate is that of
+	// the session that logged in last.
+	//
+	// It bounds the calls a tenant causes to the storage service only
+	// loosely: an operation is one call or a few, and a listing one for
+	// every thousand entries.
+	OperationsPerSecond int
 }
 
 // Errors an open is refused with because of a limit of the tenant.

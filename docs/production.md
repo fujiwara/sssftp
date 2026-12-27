@@ -49,6 +49,8 @@ func (a serviceAuth) LookupUser(ctx context.Context, req *sssftp.AuthRequest) (*
 				// bytes per second over all transfers of the tenant
 				UploadBytesPerSecond:   acct.UploadRate,
 				DownloadBytesPerSecond: acct.DownloadRate,
+				// opens, stats, removals and the like per second
+				OperationsPerSecond: acct.OperationRate,
 			},
 		},
 	}, nil
@@ -71,7 +73,7 @@ Return the tenant and its limits in the `Session`, as above. The server counts c
 
 Give every tenant a fraction of `Server.MaxUploads`. Then no tenant can take the instance from the rest.
 
-A tenant within those limits can still take the bandwidth of an instance, and the calls to the storage service that go with it. `UploadBytesPerSecond` and `DownloadBytesPerSecond` bound how fast it transfers, over all its users and connections. A transfer past the rate is slowed down, not failed, and its event says for how long (`throttled`). Unlike the other limits, the rates of a tenant are those of its last login, for the connections it has already too. See [design/authentication.md](design/authentication.md#rates).
+A tenant within those limits can still take the bandwidth of an instance, and the calls to the storage service that go with it. `UploadBytesPerSecond` and `DownloadBytesPerSecond` bound how fast it transfers, over all its users and connections. A transfer past the rate is slowed down, not failed, and its event says for how long (`throttled`). `OperationsPerSecond` does the same for what is not data: opens, stats, listings, removals and renames, which a client that walks a large tree makes by the thousand. Unlike the other limits, the rates of a tenant are those of its last login, for the connections it has already too. See [design/authentication.md](design/authentication.md#rates).
 
 The counting is per process. A tenant with connections on several instances has its limits on each, and its rates.
 
