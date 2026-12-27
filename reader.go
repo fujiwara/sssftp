@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
@@ -87,6 +88,10 @@ type reader struct {
 	onClose func(read int64, streams int, err error)
 	// act, if set, is told when a read is being served.
 	act *activity
+	// throttle, if set, makes a read wait for the bytes it asks for, and
+	// throttled is how long that held the download up.
+	throttle  *throttle
+	throttled waitTime
 
 	mu       sync.Mutex
 	body     io.ReadCloser // stream positioned at bufStart+held
@@ -114,6 +119,16 @@ func newReader(ctx context.Context, client getObjectAPI, bucket, key string, siz
 // ReadAt implements io.ReaderAt. It is safe for concurrent use.
 func (r *reader) ReadAt(p []byte, off int64) (int, error) {
 	defer r.act.begin()()
+	// Before the lock, which a Close needs: for the bytes that the client
+	// will be sent, which are fewer at the end of the file.
+	if r.throttle != nil && off < r.size {
+		start := time.Now()
+		waited, ok := r.throttle.download(int(min(int64(len(p)), r.size-off)))
+		r.throttled.add(start, waited)
+		if !ok {
+			return 0, errThrottledConnGone
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {

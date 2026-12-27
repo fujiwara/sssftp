@@ -27,6 +27,20 @@ type TenantLimits struct {
 	// MaxOpenFiles is the number of files and directories the tenant may
 	// have open at once. An open past it is refused.
 	MaxOpenFiles int
+	// UploadBytesPerSecond is how fast the tenant may send the data of
+	// files, over all its uploads. A write past it waits: the client is
+	// answered later, and so sends more slowly.
+	//
+	// The rate holds over time. Up to a second of it that was not used
+	// can be sent at once.
+	UploadBytesPerSecond int64
+	// DownloadBytesPerSecond is how fast the tenant may be sent the data
+	// of files, over all its downloads, as UploadBytesPerSecond.
+	//
+	// The two rates of a tenant are those of the session that logged in
+	// last, for all its connections, and not those of each session as
+	// with the limits above: a rate is shared.
+	DownloadBytesPerSecond int64
 }
 
 // Errors an open is refused with because of a limit of the tenant.

@@ -47,6 +47,7 @@ const (
 	keyTarget    = attribute.Key("sssftp.target")
 	keyBytes     = attribute.Key("sssftp.bytes")
 	keyStreams   = attribute.Key("sssftp.streams")
+	keyThrottled = attribute.Key("sssftp.throttled")
 )
 
 type config struct {
@@ -81,6 +82,7 @@ type Observer struct {
 	duration         metric.Float64Histogram
 	bytes            metric.Int64Counter
 	readStreams      metric.Int64Counter
+	throttled        metric.Float64Counter
 }
 
 var _ sssftp.Observer = (*Observer)(nil)
@@ -134,6 +136,11 @@ func NewObserver(opts ...Option) (*Observer, error) {
 	if o.readStreams, err = meter.Int64Counter("sssftp.read.streams",
 		metric.WithDescription("Streams that reads of files took from the storage service (GetObject calls), counted when the file is closed. A file read from start to end takes one."),
 		metric.WithUnit("{stream}")); err != nil {
+		return nil, err
+	}
+	if o.throttled, err = meter.Float64Counter("sssftp.transfer.throttled",
+		metric.WithDescription("Time that limits on the rate of transfers held reads and writes of files up, counted when the file is closed."),
+		metric.WithUnit("s")); err != nil {
 		return nil, err
 	}
 	return o, nil
@@ -191,10 +198,15 @@ func (o *Observer) OperationStarted(ctx context.Context, op *sssftp.Operation) (
 		case sssftp.OpRead:
 			o.bytes.Add(ctx, res.Bytes, metric.WithAttributes(keyDirection.String("read")))
 			o.readStreams.Add(ctx, int64(res.Streams))
+			o.throttled.Add(ctx, res.Throttled.Seconds(), metric.WithAttributes(keyDirection.String("read")))
 			span.SetAttributes(keyBytes.Int64(res.Bytes), keyStreams.Int(res.Streams))
 		case sssftp.OpWrite:
 			o.bytes.Add(ctx, res.Bytes, metric.WithAttributes(keyDirection.String("write")))
+			o.throttled.Add(ctx, res.Throttled.Seconds(), metric.WithAttributes(keyDirection.String("write")))
 			span.SetAttributes(keyBytes.Int64(res.Bytes))
+		}
+		if res.Throttled > 0 {
+			span.SetAttributes(keyThrottled.Float64(res.Throttled.Seconds()))
 		}
 		span.SetAttributes(keyOutcome.String(outcome))
 		// A path that does not exist is an answer, not a fault of the

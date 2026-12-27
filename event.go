@@ -61,6 +61,9 @@ type Event struct {
 	Target string
 	// Bytes is the number of bytes transferred by a read or write.
 	Bytes int64
+	// Throttled is how long a limit on the rate of transfers
+	// (TenantLimits) held a read or write up.
+	Throttled time.Duration
 	// Err is the error of a failed operation, or nil. A read or a write
 	// has one when the file could not be opened, and when the transfer
 	// failed or was cut off. When a call to the storage service failed,
@@ -109,6 +112,9 @@ func (h logEventHook) HandleEvent(ctx context.Context, ev *Event) {
 	}
 	if ev.Type == EventRead || ev.Type == EventWrite {
 		attrs = append(attrs, slog.Int64("bytes", ev.Bytes))
+		if ev.Throttled > 0 {
+			attrs = append(attrs, slog.Duration("throttled", ev.Throttled))
+		}
 	}
 	level := slog.LevelInfo
 	if ev.Err != nil {

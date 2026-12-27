@@ -74,6 +74,10 @@ type uploader struct {
 	onClose func(written int64, err error)
 	// act, if set, is told when a write or the close is being served.
 	act *activity
+	// throttle, if set, makes a write wait for its bytes, and throttled
+	// is how long that held the upload up.
+	throttle  *throttle
+	throttled waitTime
 
 	// received is pos, readable without mu: Close holds mu for as long as
 	// completing the upload takes.
@@ -124,6 +128,17 @@ func newUploader(ctx context.Context, client uploadAPI, bucket, key string, cfg 
 // WriteAt implements io.WriterAt. It is safe for concurrent use.
 func (u *uploader) WriteAt(p []byte, off int64) (int, error) {
 	defer u.act.begin()()
+	// Before the lock, which a Close needs. The client has sent the
+	// bytes already; it is the answer that waits, and with it what the
+	// client sends next.
+	if u.throttle != nil {
+		start := time.Now()
+		waited, ok := u.throttle.upload(len(p))
+		u.throttled.add(start, waited)
+		if !ok {
+			return 0, errThrottledConnGone
+		}
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.closed {
