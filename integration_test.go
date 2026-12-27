@@ -1685,6 +1685,46 @@ func TestTenantLimits(t *testing.T) {
 		}
 	})
 
+	t.Run("rate of operations", func(t *testing.T) {
+		const rate = 10
+		env := setupTenants(t, sssftp.StaticTenantLimits{OperationsPerSecond: rate})
+		c := mustConnect(t, env, "a1")
+		p := env.path("ops.bin")
+		// A megabyte is dozens of writes and one operation.
+		putFile(t, c, p, randomData(t, 1<<20))
+		// Whatever the login and the upload took of the second that is
+		// there at once: the 30 stats that follow take two seconds at
+		// least, and three at most.
+		start := time.Now()
+		for range 3 * rate {
+			if _, err := c.Stat(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if d := time.Since(start); d < 1800*time.Millisecond || d > 10*time.Second {
+			t.Errorf("%d stats at %d operations a second took %v", 3*rate, rate, d)
+		}
+		// Reads of a file that is open are not operations.
+		start = time.Now()
+		if got := getFile(t, c, p); len(got) != 1<<20 {
+			t.Errorf("read %d bytes", len(got))
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("a download of a megabyte took %v with a rate of operations", d)
+		}
+		// Another tenant is not held up.
+		other := mustConnect(t, env, "b1")
+		start = time.Now()
+		for range rate / 2 {
+			if _, err := other.Stat(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("%d stats of another tenant took %v", rate/2, d)
+		}
+	})
+
 	t.Run("events name the tenant", func(t *testing.T) {
 		env := setupTenants(t, sssftp.StaticTenantLimits{})
 		c := mustConnect(t, env, "a1")

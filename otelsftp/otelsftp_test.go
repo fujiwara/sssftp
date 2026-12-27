@@ -224,11 +224,11 @@ func TestObserverOperations(t *testing.T) {
 	if got := tel.sum(t, "sssftp.transfer.bytes", attribute.String("sssftp.direction", "write")); got != 1234 {
 		t.Errorf("sssftp.transfer.bytes{write} = %d, want 1234", got)
 	}
-	if got := tel.sumFloat(t, "sssftp.transfer.throttled", attribute.String("sssftp.direction", "write")); got != 1.5 {
-		t.Errorf("sssftp.transfer.throttled{write} = %v, want 1.5", got)
+	if got := tel.sumFloat(t, "sssftp.operation.throttled", op("write")); got != 1.5 {
+		t.Errorf("sssftp.operation.throttled{write} = %v, want 1.5", got)
 	}
-	if got := tel.sumFloat(t, "sssftp.transfer.throttled", attribute.String("sssftp.direction", "read")); got != 0 {
-		t.Errorf("sssftp.transfer.throttled{read} = %v, want 0", got)
+	if got := tel.sumFloat(t, "sssftp.operation.throttled", op("read")); got != 0 {
+		t.Errorf("sssftp.operation.throttled{read} = %v, want 0", got)
 	}
 	if got := tel.count(t, "sssftp.operation.duration", op("write"), outcome("ok")); got != 1 {
 		t.Errorf("sssftp.operation.duration{write,ok} has %d measurements, want 1", got)
@@ -236,7 +236,10 @@ func TestObserverOperations(t *testing.T) {
 
 	// A stat of a path that does not exist, and a rename that fails.
 	_, endStat := tel.observer.OperationStarted(ctx, &sssftp.Operation{Name: sssftp.OpStat, User: "alice", Path: "/bucket/missing"})
-	endStat(sssftp.OperationResult{Err: sftp.ErrSSHFxNoSuchFile})
+	endStat(sssftp.OperationResult{Err: sftp.ErrSSHFxNoSuchFile, Throttled: 250 * time.Millisecond})
+	if got := tel.sumFloat(t, "sssftp.operation.throttled", op("stat")); got != 0.25 {
+		t.Errorf("sssftp.operation.throttled{stat} = %v, want 0.25", got)
+	}
 	_, endRename := tel.observer.OperationStarted(ctx, &sssftp.Operation{Name: sssftp.OpRename, User: "alice", Path: "/bucket/a", Target: "/bucket/b"})
 	endRename(sssftp.OperationResult{Err: fmt.Errorf("InternalError: %w", sftp.ErrSSHFxFailure)})
 	if got := tel.sum(t, "sssftp.operations", op("stat"), outcome("not_found")); got != 1 {

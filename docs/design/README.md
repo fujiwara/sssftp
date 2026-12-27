@@ -33,7 +33,7 @@ Included:
 Added since:
 
 - Authentication rate limit, connection limits, idle timeout, graceful shutdown
-- Limits on the open files of a connection, on the uploads of the server, and on the connections, uploads, open files and bandwidth of a tenant
+- Limits on the open files of a connection, on the uploads of the server, and on the connections, uploads, open files, bandwidth and rate of operations of a tenant
 - Timeouts for calls to S3, and a choice of SSH algorithms
 - Part sizes that the embedding program decides
 - PROXY protocol in the reference server

@@ -100,13 +100,13 @@ $ sssftp -endpoint http://127.0.0.1:7070 -host-key ./host_key
         "use_path_style": true
       },
       "tenant": "acme",
-      "tenant_limits": {"max_connections": 20, "max_uploads": 5, "max_open_files": 50, "upload_bytes_per_second": 10485760, "download_bytes_per_second": 10485760}
+      "tenant_limits": {"max_connections": 20, "max_uploads": 5, "max_open_files": 50, "upload_bytes_per_second": 10485760, "download_bytes_per_second": 10485760, "operations_per_second": 100}
     }
   ]
 }
 ```
 
-`tenant` and `tenant_limits` are optional, and so is each limit: they hold for all users of the tenant together. The two rates are in bytes, and slow transfers down without failing them.
+`tenant` and `tenant_limits` are optional, and so is each limit: they hold for all users of the tenant together. The rates, of bytes and of operations such as opens, stats and removals, slow a tenant down without failing anything.
 
 This file holds secret access keys in plain text. It is meant for local use.
 

@@ -67,7 +67,7 @@ The reference server does this with `-otel`. It exports over OTLP/HTTP, and wher
 | `sssftp.operation.duration` | histogram | `s` | `sssftp.operation`, `sssftp.outcome` | Duration of operations |
 | `sssftp.transfer.bytes` | counter | `By` | `sssftp.direction` | Bytes read from or written to files |
 | `sssftp.read.streams` | counter | `{stream}` | | Streams that reads of files took from the storage service: GetObject calls |
-| `sssftp.transfer.throttled` | counter | `s` | `sssftp.direction` | Time that the rates of tenants held reads and writes of files up |
+| `sssftp.operation.throttled` | counter | `s` | `sssftp.operation` | Time that operations waited for the rates of their tenants |
 
 Attribute values:
 
@@ -84,7 +84,7 @@ Things to know when reading them:
 - `sssftp.logins` with `failure` counts each wrong password, and once a connection that ends without a login after it offered a public key. It is not the number of connections that failed to log in.
 - `sssftp.transfer.bytes` is counted when a file is closed, not while it is transferred. A large transfer shows as one step at its end.
 - `sssftp.read.streams` is counted when a file is closed too. A file read from start to end takes one stream, or two with a client that needs the larger window, so against `sssftp.operations` of `read` it should stay between one and two. Well above that means clients that seek, or that send their requests further out of order than the server keeps data for ([filesystem.md](filesystem.md#reads)): every such request is a GetObject of its own.
-- `sssftp.transfer.throttled` is counted when a file is closed as well. Against the time the transfers took, it says how much of it was the rates of the tenants ([authentication.md](authentication.md#rates)) and not the clients, the network or the storage service. The events of the transfers, which have `throttled` and the tenant, say whose.
+- `sssftp.operation.throttled` is counted when an operation ends: for a read or a write when the file is closed, with the time the rate of bytes held the transfer up, and for every operation with what it waited for the rate of operations ([authentication.md](authentication.md#rates)). Against `sssftp.operation.duration` it says how much of the time was the rates of the tenants and not the clients, the network or the storage service. The events of the transfers, which have `throttled` and the tenant, say whose.
 - `not_found` is a normal outcome of `stat`: clients ask whether a path exists before they create it.
 - `connection_lost` on a `write` is an upload that was aborted because the connection ended.
 - `limit_exceeded` is an open that was refused because the connection, the tenant or the server had as many files open or uploads in progress as it may. A steady rate of it means a limit is too low for the load, or someone is testing it.
@@ -92,7 +92,7 @@ Things to know when reading them:
 
 ### Traces
 
-Each operation is a span named `sftp.<operation>`, of kind server, with the attributes `sssftp.operation`, `sssftp.user`, `sssftp.path`, `sssftp.outcome`, and where they apply `sssftp.tenant`, `sssftp.target` (rename), `sssftp.bytes` (read, write), `sssftp.streams` (read) and `sssftp.throttled` (read and write that a rate held up, in seconds).
+Each operation is a span named `sftp.<operation>`, of kind server, with the attributes `sssftp.operation`, `sssftp.user`, `sssftp.path`, `sssftp.outcome`, and where they apply `sssftp.tenant`, `sssftp.target` (rename), `sssftp.bytes` (read, write), `sssftp.streams` (read) and `sssftp.throttled` (an operation that a rate held up, in seconds).
 
 With `ConfigureS3` set, each S3 call made for an operation is a child span, from the AWS SDK's own instrumentation: the parts of a multipart upload under the `sftp.write` span, the ranged reads under `sftp.read`.
 

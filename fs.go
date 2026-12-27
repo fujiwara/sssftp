@@ -162,9 +162,24 @@ func (h *handler) observe(ctx context.Context, name, path, target string) (conte
 // its error and its bytes.
 func (h *handler) observeResult(ctx context.Context, name, path, target string) (context.Context, func(OperationResult)) {
 	ctx, end := h.observer.OperationStarted(ctx, &Operation{Name: name, User: h.user, Tenant: h.tenant, Path: path, Target: target})
+	// The rate of operations is waited for within the operation, whose
+	// duration is then what the client waited. A change of attributes
+	// does nothing and is not counted.
+	var waited time.Duration
+	if h.throttle != nil && name != OpSetstat {
+		var ok bool
+		if waited, ok = h.throttle.operation(); !ok {
+			// The connection ended meanwhile: nothing is asked of the
+			// storage service for it.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			cancel()
+		}
+	}
 	return ctx, func(res OperationResult) {
 		// what the storage service said, which the client was not told
 		res.Err = withCause(res.Err)
+		res.Throttled += waited
 		end(res)
 	}
 }

@@ -2,9 +2,11 @@ package sssftp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -72,9 +74,9 @@ func TestBucket(t *testing.T) {
 
 func TestRateGroups(t *testing.T) {
 	var groups rateGroups
-	a1, leaveA1 := groups.join("a", 100, 0)
-	a2, leaveA2 := groups.join("a", 100, 0)
-	b, leaveB := groups.join("b", 100, 0)
+	a1, leaveA1 := groups.join("a", 100, 0, 0)
+	a2, leaveA2 := groups.join("a", 100, 0, 0)
+	b, leaveB := groups.join("b", 100, 0, 0)
 	if a1 != a2 {
 		t.Error("two connections of a name have two groups")
 	}
@@ -94,7 +96,7 @@ func TestRateGroups(t *testing.T) {
 	}
 
 	// the rates of the connection that joined last are those of all
-	a3, leaveA3 := groups.join("a", 0, 50)
+	a3, leaveA3 := groups.join("a", 0, 50, 0)
 	if a3 != a1 {
 		t.Fatal("a third connection has a group of its own")
 	}
@@ -117,7 +119,7 @@ func TestRateGroups(t *testing.T) {
 		t.Errorf("%d groups are kept without connections", len(groups.groups))
 	}
 	// a name that comes back starts anew
-	again, leave := groups.join("a", 100, 0)
+	again, leave := groups.join("a", 100, 0, 0)
 	defer leave()
 	if d := again.upload.take(100, now); d != 0 {
 		t.Errorf("a group that was made anew made its first taker wait %v", d)
@@ -133,9 +135,9 @@ func TestThrottle(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		var groups rateGroups
-		tenant, leave := groups.join("tenant", 1000, 2000)
+		tenant, leave := groups.join("tenant", 1000, 2000, 0)
 		defer leave()
-		user, leaveUser := groups.join("user", 500, 0)
+		user, leaveUser := groups.join("user", 500, 0, 0)
 		defer leaveUser()
 		done := make(chan struct{})
 		th := &throttle{groups: []*rateGroup{tenant}, done: done}
@@ -166,6 +168,24 @@ func TestThrottle(t *testing.T) {
 		}
 		if d := time.Since(start); d != 5*time.Second {
 			t.Errorf("3000 bytes through 1000 and 500 a second took %v, want 5s", d)
+		}
+
+		// Operations have a bucket of their own, and are counted one by
+		// one.
+		ops, leaveOps := groups.join("ops", 0, 0, 4)
+		defer leaveOps()
+		slow := &throttle{groups: []*rateGroup{ops}, done: done}
+		start = time.Now()
+		for range 12 {
+			if _, ok := slow.operation(); !ok {
+				t.Fatal("the wait was ended")
+			}
+		}
+		if d := time.Since(start); d != 2*time.Second {
+			t.Errorf("12 operations at 4 a second took %v, want 2s", d)
+		}
+		if d, _ := slow.upload(1 << 30); d != 0 {
+			t.Errorf("bytes waited %v for the rate of operations", d)
 		}
 
 		// A wait ends with the connection.
@@ -214,7 +234,7 @@ func TestWaitTime(t *testing.T) {
 func TestTransfersWithARate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var groups rateGroups
-		group, leave := groups.join("tenant", 1000, 1000)
+		group, leave := groups.join("tenant", 1000, 1000, 0)
 		defer leave()
 		done := make(chan struct{})
 		th := &throttle{groups: []*rateGroup{group}, done: done}
@@ -303,11 +323,88 @@ func TestTransfersWithARate(t *testing.T) {
 func TestStaticTenantRates(t *testing.T) {
 	var u StaticUser
 	if err := json.Unmarshal([]byte(`{"name": "a", "tenant": "acme",
-		"tenant_limits": {"max_uploads": 5, "upload_bytes_per_second": 1048576, "download_bytes_per_second": 2097152}}`), &u); err != nil {
+		"tenant_limits": {"max_uploads": 5, "upload_bytes_per_second": 1048576, "download_bytes_per_second": 2097152, "operations_per_second": 50}}`), &u); err != nil {
 		t.Fatal(err)
 	}
-	want := TenantLimits{MaxUploads: 5, UploadBytesPerSecond: 1 << 20, DownloadBytesPerSecond: 2 << 20}
+	want := TenantLimits{MaxUploads: 5, UploadBytesPerSecond: 1 << 20, DownloadBytesPerSecond: 2 << 20, OperationsPerSecond: 50}
 	if got := TenantLimits(u.TenantLimits); got != want {
 		t.Errorf("the limits are %+v, want %+v", got, want)
 	}
+}
+
+// recordingObserver keeps the results of the operations it is told of.
+type recordingObserver struct {
+	noopObserver
+	results []OperationResult
+}
+
+func (o *recordingObserver) OperationStarted(ctx context.Context, _ *Operation) (context.Context, func(OperationResult)) {
+	return ctx, func(res OperationResult) { o.results = append(o.results, res) }
+}
+
+// An operation waits for the rate of operations before it begins, within
+// what the observer sees of it, and says how long.
+func TestOperationsWithARate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var groups rateGroups
+		group, leave := groups.join("tenant", 0, 0, 2)
+		defer leave()
+		done := make(chan struct{})
+		obs := &recordingObserver{}
+		h := &handler{observer: obs, throttle: &throttle{groups: []*rateGroup{group}, done: done}}
+
+		start := time.Now()
+		for _, name := range []string{OpStat, OpList, OpSetstat, OpRead, OpSetstat, OpRemove} {
+			ctx, end := h.observeResult(t.Context(), name, "/bucket/file", "")
+			if ctx.Err() != nil {
+				t.Fatalf("%s: the context of the operation is done", name)
+			}
+			end(OperationResult{})
+		}
+		// Two are there at once, and the changes of attributes are not
+		// counted: the third waits half a second and the fourth another.
+		if d := time.Since(start); d != time.Second {
+			t.Errorf("four operations at two a second took %v, want 1s", d)
+		}
+		var waited []time.Duration
+		for _, res := range obs.results {
+			waited = append(waited, res.Throttled)
+		}
+		half := 500 * time.Millisecond
+		if want := []time.Duration{0, 0, 0, half, 0, half}; !slices.Equal(waited, want) {
+			t.Errorf("the operations say they waited %v, want %v", waited, want)
+		}
+
+		// What a transfer waited is added to what its open waited.
+		_, end := h.observeResult(t.Context(), OpWrite, "/bucket/file", "")
+		end(OperationResult{Throttled: time.Second})
+		if got := obs.results[len(obs.results)-1].Throttled; got != time.Second+half {
+			t.Errorf("a write whose open waited 500ms and whose data 1s says %v", got)
+		}
+
+		// The connection ends while an operation waits: it gets a context
+		// that is done, so that the storage service is not asked.
+		result := make(chan error)
+		go func() {
+			ctx, end := h.observeResult(t.Context(), OpStat, "/bucket/file", "")
+			end(OperationResult{})
+			result <- ctx.Err()
+		}()
+		synctest.Wait()
+		close(done)
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Errorf("the context of an operation that waited when the connection ended: %v", err)
+		}
+
+		// A connection without rates waits for nothing.
+		h = &handler{observer: obs}
+		start = time.Now()
+		for range 100 {
+			_, end := h.observeResult(t.Context(), OpStat, "/bucket/file", "")
+			end(OperationResult{})
+		}
+		if d := time.Since(start); d != 0 {
+			t.Errorf("operations without a rate took %v", d)
+		}
+	})
 }

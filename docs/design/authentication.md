@@ -89,6 +89,7 @@ Only the authenticator knows which tenant a user belongs to and what that tenant
 | `MaxOpenFiles` | files and directories open | the open is refused |
 | `UploadBytesPerSecond` | bytes of files that clients send | the write waits |
 | `DownloadBytesPerSecond` | bytes of files that clients are sent | the read waits |
+| `OperationsPerSecond` | operations begun | the operation waits |
 
 A limit left at zero does not apply. A session without a tenant is not counted.
 
@@ -96,7 +97,7 @@ The gateway does the counting. An authenticator could not: it is asked when a lo
 
 The limits a session carries are the tenant's as they were when that session logged in. When they change, sessions of one tenant carry different values for a while. Every check compares what the tenant has in use at that moment with the limits of the session that asks, so a new login is judged by the new limits, and nothing that is in use already is cut off.
 
-The two rates are different in that, since a rate is shared: the rates of a tenant are those of the session that logged in last, for all its connections. See [Rates](#rates).
+The rates are different in that, since a rate is shared: the rates of a tenant are those of the session that logged in last, for all its connections. See [Rates](#rates).
 
 `AccessKeyAuthenticator` has a `Prepare` function to set the tenant of an access key, and the static user file has `tenant` and `tenant_limits`. See [ADR 0031](../ADR/0031-limits-per-tenant.md).
 
@@ -109,10 +110,17 @@ A tenant within its connections could still take all the bandwidth of an instanc
 - The bytes are counted where they pass between the client and the gateway. A rename, which copies on the storage service, is not counted.
 - Requests wait in the order they came, over all connections of the tenant, so a tenant's transfers share its rate about evenly by request, not by connection or user.
 - A wait ends when the connection does. A request that waits counts as activity for the idle timeout.
-- How long a transfer was held up is in its event (`throttled`), in `OperationResult.Throttled` and in the metric `sssftp.transfer.throttled`. Requests that waited at the same time count once.
+- How long a transfer was held up is in its event (`throttled`), in `OperationResult.Throttled` and in the metric `sssftp.operation.throttled`. Requests that waited at the same time count once.
 - When the rates of a tenant change, the next login brings the new ones and they hold for the connections there are, at once.
 - Per process, as the other limits: a tenant on several instances has its rate on each.
 - With a rate far below what a client expects, its requests take long: a request of 32 KiB at 1 KiB a second is answered after half a minute. Rates of less than about a hundred kilobytes a second are not what this is for.
+
+`OperationsPerSecond` is a third bucket, of operations: what an `Observer` is told of as an `Operation` ([observability.md](observability.md#the-observer)). See [ADR 0058](../ADR/0058-rate-of-operations-of-a-tenant.md).
+
+- An open of a file or of a directory is one operation, and so is a stat, a removal, a rename, the making or removal of a directory. The reads and writes of an open file are not, nor the entries of a listing, nor a close: the rates of bytes are for the data.
+- A change of attributes is not counted. It is accepted and ignored, and clients send one after every upload.
+- An operation past the rate waits before anything is asked of the storage service, within its duration as the observer sees it, and its result says for how long.
+- It bounds the calls to the storage service loosely. An operation is one call or a few, a listing one for every thousand entries, and an upload one for every part.
 
 What keeps the buckets is not about tenants: a group of connections with a name. A limit for a user, or for anything else that connections can be grouped by, would be another group that a connection is in, and a transfer waits for every group of its connection.
 
@@ -153,7 +161,7 @@ It uses a `MemoryAuthLimiter` of 10 failures per minute per address (`-auth-max-
         "use_path_style": true
       },
       "tenant": "acme",
-      "tenant_limits": {"max_connections": 20, "max_uploads": 5, "max_open_files": 50, "upload_bytes_per_second": 10485760, "download_bytes_per_second": 10485760}
+      "tenant_limits": {"max_connections": 20, "max_uploads": 5, "max_open_files": 50, "upload_bytes_per_second": 10485760, "download_bytes_per_second": 10485760, "operations_per_second": 100}
     }
   ]
 }
