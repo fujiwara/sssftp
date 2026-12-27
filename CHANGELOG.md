@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.1.4](https://github.com/fujiwara/sssftp/compare/v0.1.3...v0.1.4) - 2026-12-27
+
+- Limit the bandwidth of a tenant by @fujiwara in https://github.com/fujiwara/sssftp/pull/114
+- Limit the rate of operations of a tenant by @fujiwara in https://github.com/fujiwara/sssftp/pull/115
+
 ## [v0.1.3](https://github.com/fujiwara/sssftp/compare/v0.1.2...v0.1.3) - 2026-12-24
 
 - Add figures to the comparison with SFTPGo by @fujiwara in https://github.com/fujiwara/sssftp/pull/104
