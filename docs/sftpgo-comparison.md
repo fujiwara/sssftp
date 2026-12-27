@@ -59,7 +59,7 @@ What the run below says about sssftp, each with its reasons
 ## The run
 
 2026-12-27, on the machine of the load test (16 cores, 15 GiB of memory,
-an SSD with ext4 for the files): sssftp at commit `373ef50`, and SFTPGo
+an SSD with ext4 for the files): sssftp at commit `e524c6e`, and SFTPGo
 2.7.6, each in front of versitygw
 1.12.0, with `bench/compare.sh` ([bench/README.md](../bench/README.md)).
 The same load program, user name, password and SSH algorithms for all.
@@ -93,30 +93,30 @@ and two columns more.
 
 | Transfers | Connections | File size | Server | Throughput | Peak memory | Per connection | Processor time | Temporary files |
 |---|---|---|---|---|---|---|---|---|
-| upload | 1 | 1024 MiB | sssftp | 150 MiB/s | 70 MiB | 53.0 MiB | 13.0 s | |
-| | | | sssftp, parts in files | 152 MiB/s | 32 MiB | 15.0 MiB | 15.5 s | 14 MiB |
-| | | | SFTPGo | 147 MiB/s | 77 MiB | 36.0 MiB | 14.5 s | 1024 MiB |
-| download | 1 | 1024 MiB | sssftp | 188 MiB/s | 31 MiB | 14.0 MiB | 10.1 s | |
-| | | | sssftp, parts in files | 187 MiB/s | 30 MiB | 13.0 MiB | 10.0 s | |
-| | | | SFTPGo | 177 MiB/s | 55 MiB | 16.0 MiB | 15.6 s | 1024 MiB |
-| upload | 10 | 128 MiB | sssftp | 524 MiB/s | 388 MiB | 37.1 MiB | 10.8 s | |
-| | | | sssftp, parts in files | 493 MiB/s | 91 MiB | 7.4 MiB | 15.3 s | 94 MiB |
-| | | | SFTPGo | 488 MiB/s | 401 MiB | 36.1 MiB | 13.8 s | 1280 MiB |
-| download | 10 | 128 MiB | sssftp | 896 MiB/s | 92 MiB | 7.5 MiB | 8.1 s | |
-| | | | sssftp, parts in files | 921 MiB/s | 88 MiB | 7.1 MiB | 7.9 s | |
-| | | | SFTPGo | 579 MiB/s | 131 MiB | 9.0 MiB | 14.5 s | 1270 MiB |
-| upload | 50 | 32 MiB | sssftp | 553 MiB/s | 1365 MiB | 27.0 MiB | 15.4 s | |
-| | | | sssftp, parts in files | 519 MiB/s | 321 MiB | 6.1 MiB | 19.6 s | 317 MiB |
-| | | | SFTPGo | 495 MiB/s | 1358 MiB | 26.4 MiB | 18.7 s | 1057 MiB |
-| download | 50 | 32 MiB | sssftp | 880 MiB/s | 316 MiB | 6.0 MiB | 10.9 s | |
-| | | | sssftp, parts in files | 913 MiB/s | 300 MiB | 5.7 MiB | 10.8 s | |
-| | | | SFTPGo | 582 MiB/s | 298 MiB | 5.2 MiB | 18.3 s | 1598 MiB |
-| upload | 100 | 16 MiB | sssftp | 538 MiB/s | 2047 MiB | 20.3 MiB | 16.8 s | |
-| | | | sssftp, parts in files | 507 MiB/s | 572 MiB | 5.5 MiB | 20.9 s | 549 MiB |
-| | | | SFTPGo | 506 MiB/s | 1960 MiB | 19.2 MiB | 19.3 s | 853 MiB |
-| download | 100 | 16 MiB | sssftp | 870 MiB/s | 553 MiB | 5.4 MiB | 11.4 s | |
-| | | | sssftp, parts in files | 879 MiB/s | 573 MiB | 5.6 MiB | 11.4 s | |
-| | | | SFTPGo | 613 MiB/s | 334 MiB | 2.9 MiB | 17.5 s | 1137 MiB |
+| upload | 1 | 1024 MiB | sssftp | 152 MiB/s | 78 MiB | 61.0 MiB | 12.8 s | |
+| | | | sssftp, parts in files | 150 MiB/s | 31 MiB | 14.0 MiB | 15.6 s | 13 MiB |
+| | | | SFTPGo | 150 MiB/s | 85 MiB | 43.0 MiB | 14.4 s | 1024 MiB |
+| download | 1 | 1024 MiB | sssftp | 190 MiB/s | 31 MiB | 14.0 MiB | 9.9 s | |
+| | | | sssftp, parts in files | 185 MiB/s | 30 MiB | 13.0 MiB | 10.1 s | |
+| | | | SFTPGo | 179 MiB/s | 55 MiB | 15.0 MiB | 15.5 s | 1021 MiB |
+| upload | 10 | 128 MiB | sssftp | 565 MiB/s | 383 MiB | 36.6 MiB | 10.6 s | |
+| | | | sssftp, parts in files | 491 MiB/s | 92 MiB | 7.5 MiB | 15.0 s | 101 MiB |
+| | | | SFTPGo | 483 MiB/s | 402 MiB | 36.2 MiB | 14.0 s | 1280 MiB |
+| download | 10 | 128 MiB | sssftp | 931 MiB/s | 89 MiB | 7.2 MiB | 7.8 s | |
+| | | | sssftp, parts in files | 931 MiB/s | 93 MiB | 7.6 MiB | 7.8 s | |
+| | | | SFTPGo | 570 MiB/s | 128 MiB | 8.8 MiB | 14.8 s | 1268 MiB |
+| upload | 50 | 32 MiB | sssftp | 567 MiB/s | 1326 MiB | 26.2 MiB | 15.0 s | |
+| | | | sssftp, parts in files | 525 MiB/s | 320 MiB | 6.1 MiB | 19.4 s | 328 MiB |
+| | | | SFTPGo | 500 MiB/s | 1370 MiB | 26.6 MiB | 18.7 s | 1123 MiB |
+| download | 50 | 32 MiB | sssftp | 924 MiB/s | 313 MiB | 5.9 MiB | 10.6 s | |
+| | | | sssftp, parts in files | 928 MiB/s | 295 MiB | 5.6 MiB | 10.6 s | |
+| | | | SFTPGo | 579 MiB/s | 295 MiB | 5.1 MiB | 18.4 s | 1595 MiB |
+| upload | 100 | 16 MiB | sssftp | 546 MiB/s | 2097 MiB | 20.8 MiB | 16.4 s | |
+| | | | sssftp, parts in files | 506 MiB/s | 588 MiB | 5.7 MiB | 20.5 s | 534 MiB |
+| | | | SFTPGo | 505 MiB/s | 1951 MiB | 19.1 MiB | 19.3 s | 912 MiB |
+| download | 100 | 16 MiB | sssftp | 883 MiB/s | 566 MiB | 5.5 MiB | 11.1 s | |
+| | | | sssftp, parts in files | 881 MiB/s | 600 MiB | 5.8 MiB | 11.3 s | |
+| | | | SFTPGo | 577 MiB/s | 317 MiB | 2.8 MiB | 18.1 s | 1298 MiB |
 
 ### Small files
 
@@ -129,18 +129,18 @@ and two columns more.
 
 | Transfers | Files of each | File size | Server | Files per second | Peak memory | Per connection | Processor time | Temporary files |
 |---|---|---|---|---|---|---|---|---|
-| upload | 200 | 64 KiB | sssftp | 1213 | 57 MiB | 0.8 MiB | 22.4 s | |
-| | | | sssftp, parts in files | 1210 | 63 MiB | 0.9 MiB | 22.7 s | |
-| | | | SFTPGo | 712 | 513 MiB | 9.5 MiB | 77.3 s | 2 MiB |
-| download | 200 | 64 KiB | sssftp | 2374 | 58 MiB | 0.8 MiB | 26.7 s | |
-| | | | sssftp, parts in files | 2401 | 59 MiB | 0.8 MiB | 26.3 s | |
-| | | | SFTPGo | 2143 | 135 MiB | 1.9 MiB | 34.0 s | 2 MiB |
-| upload | 40 | 1024 KiB | sssftp | 520 | 188 MiB | 3.4 MiB | 22.7 s | |
-| | | | sssftp, parts in files | 514 | 186 MiB | 3.4 MiB | 23.0 s | |
-| | | | SFTPGo | 402 | 525 MiB | 9.7 MiB | 36.1 s | 28 MiB |
-| download | 40 | 1024 KiB | sssftp | 565 | 151 MiB | 2.7 MiB | 22.7 s | |
-| | | | sssftp, parts in files | 582 | 150 MiB | 2.7 MiB | 22.3 s | |
-| | | | SFTPGo | 535 | 136 MiB | 1.9 MiB | 27.0 s | 43 MiB |
+| upload | 200 | 64 KiB | sssftp | 1206 | 58 MiB | 0.8 MiB | 22.5 s | |
+| | | | sssftp, parts in files | 1213 | 55 MiB | 0.8 MiB | 22.5 s | |
+| | | | SFTPGo | 719 | 489 MiB | 9.0 MiB | 75.7 s | 2 MiB |
+| download | 200 | 64 KiB | sssftp | 2408 | 62 MiB | 0.9 MiB | 26.2 s | |
+| | | | sssftp, parts in files | 2410 | 58 MiB | 0.8 MiB | 26.2 s | |
+| | | | SFTPGo | 2145 | 134 MiB | 1.9 MiB | 33.6 s | 2 MiB |
+| upload | 40 | 1024 KiB | sssftp | 525 | 195 MiB | 3.6 MiB | 22.8 s | |
+| | | | sssftp, parts in files | 525 | 190 MiB | 3.5 MiB | 22.7 s | |
+| | | | SFTPGo | 409 | 553 MiB | 10.3 MiB | 35.8 s | 29 MiB |
+| download | 40 | 1024 KiB | sssftp | 585 | 141 MiB | 2.5 MiB | 22.1 s | |
+| | | | sssftp, parts in files | 587 | 149 MiB | 2.6 MiB | 22.0 s | |
+| | | | SFTPGo | 554 | 138 MiB | 1.9 MiB | 26.1 s | 38 MiB |
 
 ### How the figures are measured
 
@@ -166,20 +166,20 @@ them at once, or parts that are not in memory
 ([design/upload.md](design/upload.md)), not a correction.
 
 **With the parts in files, uploads hold a quarter to a third of that.**
-91 MiB where it was 388 with ten uploads, 572 MiB where it was 2047 with
+92 MiB where it was 383 with ten uploads, 588 MiB where it was 2097 with
 a hundred: 5 to 8 MiB for an upload, which is what a download costs, and
 15 MiB for one alone. What sssftp pays for it:
 
-- Processor time: a fifth to two fifths more than without (15.3 s where
-  it was 10.8 s with ten uploads), for the encryption and for reading
-  every part back. It is then a little above SFTPGo's, by 5 to 11%, where
+- Processor time: a fifth to two fifths more than without (15.0 s where
+  it was 10.6 s with ten uploads), for the encryption and for reading
+  every part back. It is then a little above SFTPGo's, by 4 to 8%, where
   it is below it otherwise.
-- Throughput: the same with one upload, and 6% less with ten or more,
-  which is about SFTPGo's. The run of 2026-12-24 had 18% less with ten,
+- Throughput: the same with one upload, and 7 to 13% less with ten or
+  more, which is about SFTPGo's. The run of 2026-12-24 had 18% less with ten,
   11% with fifty and 5% with a hundred, on a day when one round differed
   from another by more than that. So it costs some throughput, and how
   much is not settled: between a twentieth and a fifth.
-- Disk: what is in flight, 549 MiB at most here.
+- Disk: what is in flight, 534 MiB at most here.
 
 It is a trade for a deployment that is short of memory, and so it is a
 setting and not the default
@@ -189,7 +189,7 @@ setting and not the default
 costs sssftp a buffer of its own size, since the buffer of the first part
 grows with what is written
 ([ADR 0032](ADR/0032-first-part-buffer-grows.md)). Before that change
-sssftp took 676 MiB in this case, more than SFTPGo's 513 MiB here. A file
+sssftp took 676 MiB in this case, more than SFTPGo's 489 MiB here. A file
 of 1 MiB or less is not written to a file either way, so the two sssftp
 are the same server in these cases, and differ by what one run differs
 from the next.
@@ -198,8 +198,8 @@ from the next.
 does.** The first run of this comparison had sssftp at 9 MiB per download
 against SFTPGo's 3 to 6 MiB. That led to the read window that starts at
 2 MiB ([ADR 0037](ADR/0037-read-window-starts-small.md)), which is in the
-table above: now near SFTPGo up to fifty downloads, and still 553 MiB
-against its 334 MiB with a hundred. What is left is the window itself,
+table above: now near SFTPGo up to fifty downloads, and still 566 MiB
+against its 317 MiB with a hundred. What is left is the window itself,
 which sssftp keeps in memory and SFTPGo keeps in its temporary file.
 Keeping it in a file was considered with the parts of uploads and dropped:
 of what a download costs, the window is a third.
@@ -212,7 +212,7 @@ server avoids. What the parts in files add is accounted for above.
 to the next.** The run of 2026-12-24 (`1906bca`) had about a tenth less
 than this one and than that of 2026-12-09 (`f0722c6`), for sssftp and for
 SFTPGo alike, which did not change: ten downloads made 827 MiB/s then, and
-896 and 921 in the other two. So a difference in throughput between two
+931 and 921 in the other two. So a difference in throughput between two
 runs says something only if SFTPGo does not show it too. Memory and
 processor time are the same in all three, within what one round differs
 from the next.
@@ -225,10 +225,12 @@ was lost, a condition on every read of a download
 the HTTP client of the server
 ([ADR 0051](ADR/0051-login-check-with-the-server-settings.md)). None of
 them adds a request to a transfer that goes well. The last before this run
-lets a tenant have a rate that its reads and writes wait for
-([ADR 0057](ADR/0057-rates-of-a-tenant.md)). The load has no tenant, and a
-connection without one pays a comparison with nil for each read and write:
-nothing that shows. What a rate costs a transfer that is within it was not
+let a tenant have rates that its reads, its writes and its operations wait
+for ([ADR 0057](ADR/0057-rates-of-a-tenant.md),
+[ADR 0058](ADR/0058-rate-of-operations-of-a-tenant.md)). The load has no
+tenant, and a connection without one pays a comparison with nil for each
+read, write and operation: nothing that shows, in the run after the first
+of them or in this one. What a rate costs a transfer that is within it was not
 measured.
 
 ## What it does not say

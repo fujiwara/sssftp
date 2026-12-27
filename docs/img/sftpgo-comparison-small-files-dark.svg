@@ -21,14 +21,14 @@
 <text x="70.0" y="95.5" text-anchor="end" fill="#9c9c9c">2,000</text>
 <line x1="76.0" x2="290.0" y1="62.0" y2="62.0" stroke="#303030" stroke-width="1"/>
 <text x="70.0" y="65.5" text-anchor="end" fill="#9c9c9c">2,500</text>
-<path d="M94.5 212.0V143.2a4.0 4.0 0 0 1 4.0 -4.0H112.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
-<path d="M118.5 212.0V143.4a4.0 4.0 0 0 1 4.0 -4.0H136.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
-<path d="M142.5 212.0V173.3a4.0 4.0 0 0 1 4.0 -4.0H160.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
+<path d="M94.5 212.0V143.6a4.0 4.0 0 0 1 4.0 -4.0H112.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
+<path d="M118.5 212.0V143.2a4.0 4.0 0 0 1 4.0 -4.0H136.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
+<path d="M142.5 212.0V172.9a4.0 4.0 0 0 1 4.0 -4.0H160.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
 <text x="129.5" y="227.0" text-anchor="middle" fill="#efefef">200 files</text>
 <text x="129.5" y="240.0" text-anchor="middle" fill="#9c9c9c">of 64 KiB</text>
-<path d="M201.5 212.0V184.8a4.0 4.0 0 0 1 4.0 -4.0H219.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
-<path d="M225.5 212.0V185.2a4.0 4.0 0 0 1 4.0 -4.0H243.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
-<path d="M249.5 212.0V191.9a4.0 4.0 0 0 1 4.0 -4.0H267.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
+<path d="M201.5 212.0V184.5a4.0 4.0 0 0 1 4.0 -4.0H219.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
+<path d="M225.5 212.0V184.5a4.0 4.0 0 0 1 4.0 -4.0H243.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
+<path d="M249.5 212.0V191.5a4.0 4.0 0 0 1 4.0 -4.0H267.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
 <text x="236.5" y="227.0" text-anchor="middle" fill="#efefef">40 files</text>
 <text x="236.5" y="240.0" text-anchor="middle" fill="#9c9c9c">of 1 MiB</text>
 <line x1="76.0" x2="290.0" y1="420.0" y2="420.0" stroke="#5c5c5c" stroke-width="1"/>
@@ -43,14 +43,14 @@
 <text x="70.0" y="303.5" text-anchor="end" fill="#9c9c9c">2,000</text>
 <line x1="76.0" x2="290.0" y1="270.0" y2="270.0" stroke="#303030" stroke-width="1"/>
 <text x="70.0" y="273.5" text-anchor="end" fill="#9c9c9c">2,500</text>
-<path d="M94.5 420.0V281.6a4.0 4.0 0 0 1 4.0 -4.0H112.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
-<path d="M118.5 420.0V279.9a4.0 4.0 0 0 1 4.0 -4.0H136.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
-<path d="M142.5 420.0V295.4a4.0 4.0 0 0 1 4.0 -4.0H160.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
+<path d="M94.5 420.0V279.5a4.0 4.0 0 0 1 4.0 -4.0H112.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
+<path d="M118.5 420.0V279.4a4.0 4.0 0 0 1 4.0 -4.0H136.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
+<path d="M142.5 420.0V295.3a4.0 4.0 0 0 1 4.0 -4.0H160.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
 <text x="129.5" y="435.0" text-anchor="middle" fill="#efefef">200 files</text>
 <text x="129.5" y="448.0" text-anchor="middle" fill="#9c9c9c">of 64 KiB</text>
-<path d="M201.5 420.0V390.1a4.0 4.0 0 0 1 4.0 -4.0H219.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
-<path d="M225.5 420.0V389.1a4.0 4.0 0 0 1 4.0 -4.0H243.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
-<path d="M249.5 420.0V391.9a4.0 4.0 0 0 1 4.0 -4.0H267.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
+<path d="M201.5 420.0V388.9a4.0 4.0 0 0 1 4.0 -4.0H219.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
+<path d="M225.5 420.0V388.8a4.0 4.0 0 0 1 4.0 -4.0H243.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
+<path d="M249.5 420.0V390.8a4.0 4.0 0 0 1 4.0 -4.0H267.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
 <text x="236.5" y="435.0" text-anchor="middle" fill="#efefef">40 files</text>
 <text x="236.5" y="448.0" text-anchor="middle" fill="#9c9c9c">of 1 MiB</text>
 <text x="350.0" y="50" font-size="12" fill="#efefef"><tspan font-weight="600">Peak memory, MiB</tspan><tspan dx="8" font-size="11" fill="#9c9c9c">↓ lower is better</tspan></text>
@@ -62,14 +62,14 @@
 <text x="344.0" y="115.5" text-anchor="end" fill="#9c9c9c">400</text>
 <line x1="350.0" x2="564.0" y1="62.0" y2="62.0" stroke="#303030" stroke-width="1"/>
 <text x="344.0" y="65.5" text-anchor="end" fill="#9c9c9c">600</text>
-<path d="M368.5 212.0V201.8a4.0 4.0 0 0 1 4.0 -4.0H386.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
-<path d="M392.5 212.0V200.2a4.0 4.0 0 0 1 4.0 -4.0H410.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
-<path d="M416.5 212.0V87.8a4.0 4.0 0 0 1 4.0 -4.0H434.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
+<path d="M368.5 212.0V201.5a4.0 4.0 0 0 1 4.0 -4.0H386.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
+<path d="M392.5 212.0V202.2a4.0 4.0 0 0 1 4.0 -4.0H410.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
+<path d="M416.5 212.0V93.8a4.0 4.0 0 0 1 4.0 -4.0H434.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
 <text x="403.5" y="227.0" text-anchor="middle" fill="#efefef">200 files</text>
 <text x="403.5" y="240.0" text-anchor="middle" fill="#9c9c9c">of 64 KiB</text>
-<path d="M475.5 212.0V169.0a4.0 4.0 0 0 1 4.0 -4.0H493.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
-<path d="M499.5 212.0V169.5a4.0 4.0 0 0 1 4.0 -4.0H517.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
-<path d="M523.5 212.0V84.8a4.0 4.0 0 0 1 4.0 -4.0H541.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
+<path d="M475.5 212.0V167.2a4.0 4.0 0 0 1 4.0 -4.0H493.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
+<path d="M499.5 212.0V168.5a4.0 4.0 0 0 1 4.0 -4.0H517.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
+<path d="M523.5 212.0V77.8a4.0 4.0 0 0 1 4.0 -4.0H541.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
 <text x="510.5" y="227.0" text-anchor="middle" fill="#efefef">40 files</text>
 <text x="510.5" y="240.0" text-anchor="middle" fill="#9c9c9c">of 1 MiB</text>
 <line x1="350.0" x2="564.0" y1="420.0" y2="420.0" stroke="#5c5c5c" stroke-width="1"/>
@@ -80,14 +80,14 @@
 <text x="344.0" y="323.5" text-anchor="end" fill="#9c9c9c">400</text>
 <line x1="350.0" x2="564.0" y1="270.0" y2="270.0" stroke="#303030" stroke-width="1"/>
 <text x="344.0" y="273.5" text-anchor="end" fill="#9c9c9c">600</text>
-<path d="M368.5 420.0V409.5a4.0 4.0 0 0 1 4.0 -4.0H386.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
-<path d="M392.5 420.0V409.2a4.0 4.0 0 0 1 4.0 -4.0H410.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
-<path d="M416.5 420.0V390.2a4.0 4.0 0 0 1 4.0 -4.0H434.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
+<path d="M368.5 420.0V408.5a4.0 4.0 0 0 1 4.0 -4.0H386.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
+<path d="M392.5 420.0V409.5a4.0 4.0 0 0 1 4.0 -4.0H410.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
+<path d="M416.5 420.0V390.5a4.0 4.0 0 0 1 4.0 -4.0H434.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
 <text x="403.5" y="435.0" text-anchor="middle" fill="#efefef">200 files</text>
 <text x="403.5" y="448.0" text-anchor="middle" fill="#9c9c9c">of 64 KiB</text>
-<path d="M475.5 420.0V386.2a4.0 4.0 0 0 1 4.0 -4.0H493.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
-<path d="M499.5 420.0V386.5a4.0 4.0 0 0 1 4.0 -4.0H517.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
-<path d="M523.5 420.0V390.0a4.0 4.0 0 0 1 4.0 -4.0H541.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
+<path d="M475.5 420.0V388.8a4.0 4.0 0 0 1 4.0 -4.0H493.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
+<path d="M499.5 420.0V386.8a4.0 4.0 0 0 1 4.0 -4.0H517.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
+<path d="M523.5 420.0V389.5a4.0 4.0 0 0 1 4.0 -4.0H541.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
 <text x="510.5" y="435.0" text-anchor="middle" fill="#efefef">40 files</text>
 <text x="510.5" y="448.0" text-anchor="middle" fill="#9c9c9c">of 1 MiB</text>
 <text x="624.0" y="50" font-size="12" fill="#efefef"><tspan font-weight="600">Processor time, s</tspan><tspan dx="8" font-size="11" fill="#9c9c9c">↓ lower is better</tspan></text>
@@ -101,14 +101,14 @@
 <text x="618.0" y="103.0" text-anchor="end" fill="#9c9c9c">60</text>
 <line x1="624.0" x2="838.0" y1="62.0" y2="62.0" stroke="#303030" stroke-width="1"/>
 <text x="618.0" y="65.5" text-anchor="end" fill="#9c9c9c">80</text>
-<path d="M642.5 212.0V174.0a4.0 4.0 0 0 1 4.0 -4.0H660.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
-<path d="M666.5 212.0V173.4a4.0 4.0 0 0 1 4.0 -4.0H684.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
-<path d="M690.5 212.0V71.1a4.0 4.0 0 0 1 4.0 -4.0H708.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
+<path d="M642.5 212.0V173.8a4.0 4.0 0 0 1 4.0 -4.0H660.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
+<path d="M666.5 212.0V173.8a4.0 4.0 0 0 1 4.0 -4.0H684.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
+<path d="M690.5 212.0V74.1a4.0 4.0 0 0 1 4.0 -4.0H708.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
 <text x="677.5" y="227.0" text-anchor="middle" fill="#efefef">200 files</text>
 <text x="677.5" y="240.0" text-anchor="middle" fill="#9c9c9c">of 64 KiB</text>
-<path d="M749.5 212.0V173.4a4.0 4.0 0 0 1 4.0 -4.0H767.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
-<path d="M773.5 212.0V172.9a4.0 4.0 0 0 1 4.0 -4.0H791.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
-<path d="M797.5 212.0V148.3a4.0 4.0 0 0 1 4.0 -4.0H815.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
+<path d="M749.5 212.0V173.2a4.0 4.0 0 0 1 4.0 -4.0H767.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#338ced"/>
+<path d="M773.5 212.0V173.4a4.0 4.0 0 0 1 4.0 -4.0H791.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#00a888"/>
+<path d="M797.5 212.0V148.9a4.0 4.0 0 0 1 4.0 -4.0H815.5a4.0 4.0 0 0 1 4.0 4.0V212.0Z" fill="#e76624"/>
 <text x="784.5" y="227.0" text-anchor="middle" fill="#efefef">40 files</text>
 <text x="784.5" y="240.0" text-anchor="middle" fill="#9c9c9c">of 1 MiB</text>
 <line x1="624.0" x2="838.0" y1="420.0" y2="420.0" stroke="#5c5c5c" stroke-width="1"/>
@@ -121,14 +121,14 @@
 <text x="618.0" y="311.0" text-anchor="end" fill="#9c9c9c">60</text>
 <line x1="624.0" x2="838.0" y1="270.0" y2="270.0" stroke="#303030" stroke-width="1"/>
 <text x="618.0" y="273.5" text-anchor="end" fill="#9c9c9c">80</text>
-<path d="M642.5 420.0V373.9a4.0 4.0 0 0 1 4.0 -4.0H660.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
-<path d="M666.5 420.0V374.7a4.0 4.0 0 0 1 4.0 -4.0H684.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
-<path d="M690.5 420.0V360.2a4.0 4.0 0 0 1 4.0 -4.0H708.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
+<path d="M642.5 420.0V374.9a4.0 4.0 0 0 1 4.0 -4.0H660.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
+<path d="M666.5 420.0V374.9a4.0 4.0 0 0 1 4.0 -4.0H684.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
+<path d="M690.5 420.0V361.0a4.0 4.0 0 0 1 4.0 -4.0H708.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
 <text x="677.5" y="435.0" text-anchor="middle" fill="#efefef">200 files</text>
 <text x="677.5" y="448.0" text-anchor="middle" fill="#9c9c9c">of 64 KiB</text>
-<path d="M749.5 420.0V381.4a4.0 4.0 0 0 1 4.0 -4.0H767.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
-<path d="M773.5 420.0V382.2a4.0 4.0 0 0 1 4.0 -4.0H791.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
-<path d="M797.5 420.0V373.4a4.0 4.0 0 0 1 4.0 -4.0H815.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
+<path d="M749.5 420.0V382.6a4.0 4.0 0 0 1 4.0 -4.0H767.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#338ced"/>
+<path d="M773.5 420.0V382.8a4.0 4.0 0 0 1 4.0 -4.0H791.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#00a888"/>
+<path d="M797.5 420.0V375.1a4.0 4.0 0 0 1 4.0 -4.0H815.5a4.0 4.0 0 0 1 4.0 4.0V420.0Z" fill="#e76624"/>
 <text x="784.5" y="435.0" text-anchor="middle" fill="#efefef">40 files</text>
 <text x="784.5" y="448.0" text-anchor="middle" fill="#9c9c9c">of 1 MiB</text>
 <text transform="translate(16 137.0) rotate(-90)" text-anchor="middle" font-size="12" font-weight="600" fill="#efefef">Uploads</text>
