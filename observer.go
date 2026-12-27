@@ -1,6 +1,9 @@
 package sssftp
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Observer is told what the server does, as it happens, so that it can be
 // measured and traced. The otelsftp package implements it with
@@ -79,6 +82,11 @@ type OperationResult struct {
 	// one more for every stream that broke and was opened again. It
 	// is zero for other operations, and for a file nothing was read of.
 	Streams int
+	// Throttled is how long a limit on the rate of transfers
+	// (TenantLimits) held the reads or writes of a file up: the time
+	// during which a request of it waited. It is zero for other
+	// operations.
+	Throttled time.Duration
 }
 
 // noopObserver is the Observer of a Server that has none.

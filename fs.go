@@ -44,6 +44,9 @@ type handler struct {
 	// conn, if set, is told which files and directories are open, for
 	// Shutdown.
 	conn *connState
+	// throttle, if set, slows the transfers down to the rates the
+	// connection is limited to.
+	throttle *throttle
 	// acquireUpload, if set, counts an upload against the limits of the
 	// server and of the tenant and returns the function that takes it
 	// off again, or the error to refuse the upload with.
@@ -300,12 +303,15 @@ func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(Oper
 		closed()
 		return nil, sftpError(err)
 	}
-	r := newReader(ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64, streams int, err error) {
-		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n, Err: err})
-		end(OperationResult{Err: err, Bytes: n, Streams: streams})
+	var r *reader
+	r = newReader(ctx, h.client, loc.Bucket, loc.Key, aws.ToInt64(head.ContentLength), func(n int64, streams int, err error) {
+		throttled := r.throttled.load()
+		h.emit(&Event{Type: EventRead, Path: loc.String(), Bytes: n, Throttled: throttled, Err: err})
+		end(OperationResult{Err: err, Bytes: n, Streams: streams, Throttled: throttled})
 		closed()
 	})
 	r.act = h.act
+	r.throttle = h.throttle
 	r.etag = head.ETag
 	return r, nil
 }
@@ -317,16 +323,16 @@ func (h *handler) openRead(ctx context.Context, req *sftp.Request, end func(Oper
 func (h *handler) Filewrite(req *sftp.Request) (io.WriterAt, error) {
 	h.logRequest(req)
 	defer h.act.begin()()
-	ctx, end := h.observe(h.ctx, OpWrite, req.Filepath, "")
+	ctx, end := h.observeResult(h.ctx, OpWrite, req.Filepath, "")
 	u, err := h.openWrite(ctx, req, end)
 	if err != nil {
-		end(err, 0)
+		end(OperationResult{Err: err})
 		return nil, err
 	}
 	return u, nil
 }
 
-func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(error, int64)) (_ *uploader, err error) {
+func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(OperationResult)) (_ *uploader, err error) {
 	path := req.Filepath
 	defer func() {
 		if err != nil {
@@ -368,13 +374,15 @@ func (h *handler) openWrite(ctx context.Context, req *sftp.Request, end func(err
 	var u *uploader
 	u = newUploader(ctx, h.client, loc.Bucket, loc.Key, h.uploadCfg, func(n int64, err error) {
 		h.removeUpload(loc, u)
-		h.emit(&Event{Type: EventWrite, Path: loc.String(), Bytes: n, Err: err})
-		end(err, n)
+		throttled := u.throttled.load()
+		h.emit(&Event{Type: EventWrite, Path: loc.String(), Bytes: n, Throttled: throttled, Err: err})
+		end(OperationResult{Err: err, Bytes: n, Throttled: throttled})
 		releaseUpload()
 		// Last: this may close the connection of a server shutting down.
 		closed()
 	})
 	u.act = h.act
+	u.throttle = h.throttle
 	h.addUpload(loc, u)
 	// With the write event that ends it, this tells from the log whether
 	// an upload is still open. An open that was refused begins none.

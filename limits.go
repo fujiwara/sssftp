@@ -29,6 +29,8 @@ type connLimits struct {
 	uploads int
 	// tenants counts what each tenant has in use.
 	tenants tenantCounts
+	// tenantRates limits the rates of each tenant.
+	tenantRates rateGroups
 }
 
 // acquireUpload takes a slot for an upload. It reports false when max

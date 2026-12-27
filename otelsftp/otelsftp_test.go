@@ -82,6 +82,33 @@ func (tel *telemetry) sum(t *testing.T, name string, want ...attribute.KeyValue)
 	return 0
 }
 
+// sumFloat is sum for a counter of float64.
+func (tel *telemetry) sumFloat(t *testing.T, name string, want ...attribute.KeyValue) float64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := tel.reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	var total float64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != name {
+				continue
+			}
+			data, ok := m.Data.(metricdata.Sum[float64])
+			if !ok {
+				t.Fatalf("metric %s is %T, want a sum of float64", name, m.Data)
+			}
+			for _, dp := range data.DataPoints {
+				if hasAttributes(dp.Attributes, want) {
+					total += dp.Value
+				}
+			}
+		}
+	}
+	return total
+}
+
 // count returns the number of measurements of the histogram name whose
 // attributes include want.
 func (tel *telemetry) count(t *testing.T, name string, want ...attribute.KeyValue) uint64 {
@@ -187,7 +214,7 @@ func TestObserverOperations(t *testing.T) {
 	if got := tel.sum(t, "sssftp.operations.active", op("write")); got != 1 {
 		t.Errorf("sssftp.operations.active{write} = %d during a write, want 1", got)
 	}
-	endWrite(sssftp.OperationResult{Bytes: 1234})
+	endWrite(sssftp.OperationResult{Bytes: 1234, Throttled: 1500 * time.Millisecond})
 	if got := tel.sum(t, "sssftp.operations.active", op("write")); got != 0 {
 		t.Errorf("sssftp.operations.active{write} = %d after the write, want 0", got)
 	}
@@ -196,6 +223,12 @@ func TestObserverOperations(t *testing.T) {
 	}
 	if got := tel.sum(t, "sssftp.transfer.bytes", attribute.String("sssftp.direction", "write")); got != 1234 {
 		t.Errorf("sssftp.transfer.bytes{write} = %d, want 1234", got)
+	}
+	if got := tel.sumFloat(t, "sssftp.transfer.throttled", attribute.String("sssftp.direction", "write")); got != 1.5 {
+		t.Errorf("sssftp.transfer.throttled{write} = %v, want 1.5", got)
+	}
+	if got := tel.sumFloat(t, "sssftp.transfer.throttled", attribute.String("sssftp.direction", "read")); got != 0 {
+		t.Errorf("sssftp.transfer.throttled{read} = %v, want 0", got)
 	}
 	if got := tel.count(t, "sssftp.operation.duration", op("write"), outcome("ok")); got != 1 {
 		t.Errorf("sssftp.operation.duration{write,ok} has %d measurements, want 1", got)

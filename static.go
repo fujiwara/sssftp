@@ -32,6 +32,9 @@ type StaticTenantLimits struct {
 	MaxConnections int `json:"max_connections,omitempty"`
 	MaxUploads     int `json:"max_uploads,omitempty"`
 	MaxOpenFiles   int `json:"max_open_files,omitempty"`
+	// Bytes in a second, over all transfers of the tenant.
+	UploadBytesPerSecond   int64 `json:"upload_bytes_per_second,omitempty"`
+	DownloadBytesPerSecond int64 `json:"download_bytes_per_second,omitempty"`
 }
 
 // StaticS3 is the S3 access configuration of a StaticUser.

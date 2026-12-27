@@ -29,7 +29,7 @@ type Session struct {
     Credentials   aws.CredentialsProvider
     UsePathStyle  bool
     Tenant        string       // the tenant of the user, for the limits below
-    TenantLimits  TenantLimits // MaxConnections, MaxUploads, MaxOpenFiles
+    TenantLimits  TenantLimits // MaxConnections, MaxUploads, MaxOpenFiles, and rates
 }
 
 // PublicKeyAuthenticator looks up a user by name.
@@ -87,6 +87,8 @@ Only the authenticator knows which tenant a user belongs to and what that tenant
 | `MaxConnections` | connections | the login authenticates and is then closed |
 | `MaxUploads` | files open for writing | the open is refused |
 | `MaxOpenFiles` | files and directories open | the open is refused |
+| `UploadBytesPerSecond` | bytes of files that clients send | the write waits |
+| `DownloadBytesPerSecond` | bytes of files that clients are sent | the read waits |
 
 A limit left at zero does not apply. A session without a tenant is not counted.
 
@@ -94,7 +96,25 @@ The gateway does the counting. An authenticator could not: it is asked when a lo
 
 The limits a session carries are the tenant's as they were when that session logged in. When they change, sessions of one tenant carry different values for a while. Every check compares what the tenant has in use at that moment with the limits of the session that asks, so a new login is judged by the new limits, and nothing that is in use already is cut off.
 
+The two rates are different in that, since a rate is shared: the rates of a tenant are those of the session that logged in last, for all its connections. See [Rates](#rates).
+
 `AccessKeyAuthenticator` has a `Prepare` function to set the tenant of an access key, and the static user file has `tenant` and `tenant_limits`. See [ADR 0031](../ADR/0031-limits-per-tenant.md).
+
+### Rates
+
+A tenant within its connections could still take all the bandwidth of an instance. `UploadBytesPerSecond` and `DownloadBytesPerSecond` bound it, each over all transfers of the tenant in that direction. See [ADR 0057](../ADR/0057-rates-of-a-tenant.md).
+
+- Each direction has a token bucket that holds a second of the rate. Up to that much goes through at once after a pause, and the rate holds over any longer time.
+- A read or a write past the rate waits. SFTP has no answer that says "later", and an error would end the transfer. The client is answered later, has fewer requests answered in a second, and so sends or asks for less: nothing piles up in the gateway.
+- The bytes are counted where they pass between the client and the gateway. A rename, which copies on the storage service, is not counted.
+- Requests wait in the order they came, over all connections of the tenant, so a tenant's transfers share its rate about evenly by request, not by connection or user.
+- A wait ends when the connection does. A request that waits counts as activity for the idle timeout.
+- How long a transfer was held up is in its event (`throttled`), in `OperationResult.Throttled` and in the metric `sssftp.transfer.throttled`. Requests that waited at the same time count once.
+- When the rates of a tenant change, the next login brings the new ones and they hold for the connections there are, at once.
+- Per process, as the other limits: a tenant on several instances has its rate on each.
+- With a rate far below what a client expects, its requests take long: a request of 32 KiB at 1 KiB a second is answered after half a minute. Rates of less than about a hundred kilobytes a second are not what this is for.
+
+What keeps the buckets is not about tenants: a group of connections with a name. A limit for a user, or for anything else that connections can be grouped by, would be another group that a connection is in, and a transfer waits for every group of its connection.
 
 ## Limiting attempts
 
@@ -133,7 +153,7 @@ It uses a `MemoryAuthLimiter` of 10 failures per minute per address (`-auth-max-
         "use_path_style": true
       },
       "tenant": "acme",
-      "tenant_limits": {"max_connections": 20, "max_uploads": 5, "max_open_files": 50}
+      "tenant_limits": {"max_connections": 20, "max_uploads": 5, "max_open_files": 50, "upload_bytes_per_second": 10485760, "download_bytes_per_second": 10485760}
     }
   ]
 }

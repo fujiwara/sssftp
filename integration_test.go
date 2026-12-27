@@ -1616,6 +1616,75 @@ func TestTenantLimits(t *testing.T) {
 		})
 	})
 
+	t.Run("rates", func(t *testing.T) {
+		const rate = 1 << 20
+		env := setupTenants(t, sssftp.StaticTenantLimits{UploadBytesPerSecond: rate, DownloadBytesPerSecond: rate})
+		// A second of the rate is free, so three seconds of it take two.
+		data := randomData(t, 3*rate)
+		const atLeast, atMost = 1800 * time.Millisecond, 10 * time.Second
+		throttled := func(kind sssftp.EventType, p string) time.Duration {
+			t.Helper()
+			events := env.events.find(kind, p)
+			if len(events) != 1 {
+				t.Fatalf("%d %s events of %s", len(events), kind, p)
+			}
+			return events[0].Throttled
+		}
+
+		c := mustConnect(t, env, "a1")
+		p := env.path("rate.bin")
+		start := time.Now()
+		putFile(t, c, p, data)
+		if d := time.Since(start); d < atLeast || d > atMost {
+			t.Errorf("the upload of 3 MiB at 1 MiB/s took %v", d)
+		}
+		if d := throttled(sssftp.EventWrite, p); d < atLeast || d > atMost {
+			t.Errorf("the write event says the upload waited %v", d)
+		}
+
+		// The download is of another user of the tenant, and has a rate
+		// of its own direction: the upload has left it its second.
+		c2 := mustConnect(t, env, "a2")
+		start = time.Now()
+		if got := getFile(t, c2, p); !bytes.Equal(got, data) {
+			t.Error("the download is not what was uploaded")
+		}
+		if d := time.Since(start); d < atLeast || d > atMost {
+			t.Errorf("the download of 3 MiB at 1 MiB/s took %v", d)
+		}
+		if d := throttled(sssftp.EventRead, p); d < atLeast || d > atMost {
+			t.Errorf("the read event says the download waited %v", d)
+		}
+
+		// Two connections of the tenant share the rate: what the first
+		// took, the second waits for.
+		p2, p3 := env.path("rate-2.bin"), env.path("rate-3.bin")
+		start = time.Now()
+		var wg sync.WaitGroup
+		wg.Go(func() { putFile(t, c, p2, data[:rate+rate/2]) })
+		wg.Go(func() { putFile(t, c2, p3, data[:rate+rate/2]) })
+		wg.Wait()
+		if d := time.Since(start); d < atLeast || d > atMost {
+			t.Errorf("two uploads of 1.5 MiB at 1 MiB/s for both took %v", d)
+		}
+
+		// Another tenant has a rate of its own, and a user without a
+		// tenant none.
+		other := mustConnect(t, env, "b1")
+		pb := env.path("rate-b.bin")
+		start = time.Now()
+		putFile(t, other, pb, data[:rate])
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("the first megabyte of another tenant took %v", d)
+		}
+		none := mustConnect(t, env, "none")
+		pn := env.path("rate-none.bin")
+		putFile(t, none, pn, data)
+		if d := throttled(sssftp.EventWrite, pn); d != 0 {
+			t.Errorf("the upload of a user without a tenant waited %v", d)
+		}
+	})
+
 	t.Run("events name the tenant", func(t *testing.T) {
 		env := setupTenants(t, sssftp.StaticTenantLimits{})
 		c := mustConnect(t, env, "a1")

@@ -798,6 +798,15 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 	// Shutdown that has stopped waiting.
 	connGoneCtx, connGone := context.WithCancel(ctx)
 	defer connGone()
+	// What slows the transfers of the connection down: the rates of its
+	// tenant. A tenant without rates has a group too, since a later
+	// login can bring some.
+	var slow *throttle
+	if sess.Tenant != "" {
+		rates, leave := s.limits.tenantRates.join(sess.Tenant, sess.TenantLimits.UploadBytesPerSecond, sess.TenantLimits.DownloadBytesPerSecond)
+		defer leave()
+		slow = &throttle{groups: []*rateGroup{rates}, done: connGoneCtx.Done()}
+	}
 	st := s.s3Settings()
 	s3Client := newS3Client(sess, st)
 	h := &handler{
@@ -811,6 +820,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn) {
 		logger:        logger.With("user", user),
 		home:          cleanPath(sess.HomeDirectory),
 		conn:          state,
+		throttle:      slow,
 		acquireUpload: func() (release func(), err error) {
 			if !s.limits.acquireUpload(s.MaxUploads) {
 				return nil, errTooManyUploads
