@@ -6,6 +6,7 @@
 |---|---|---|
 | Unit tests | Path resolver, upload reordering and part assembly, read window | No |
 | Scenario tests | What runs concurrently, in orders and with failures nobody wrote down. See [below](#scenario-tests) | No |
+| Spec of the upload | Every order of the writes, the answers of the storage service, a lost connection and the close, in a model; and the uploader against that model. See [below](#spec-of-the-upload) | No |
 | Integration tests | A real `sssftp.Server` on a local port, driven by the `github.com/pkg/sftp` client, against an S3-compatible server | Yes |
 | Fault tests | The same server and storage server, with failures put into the HTTP requests of the S3 clients: a request that is lost, an answer that is lost, an error, a body that is cut off. See [below](#fault-tests) | Yes |
 | Client compatibility run | The reference server, driven by real SFTP client programs. See [below](#client-compatibility-run) | Yes |
@@ -36,6 +37,17 @@ The logic that runs concurrently is where a test of one case says least: the bug
 What depends on time is tested with `testing/synctest`: inside its bubble a timer fires when the test has slept that long, at once and exactly then. So the tests of a draining connection assert the instant it is closed, to the microsecond: a tenth of a second after its last file was closed, later for every reply written meanwhile, no later than a second after it began to wait. The tests of the idle timeout let a request take three hours, and those of `Shutdown` wait two minutes for a transfer, in no time. A goroutine that is left when the test ends, such as a watcher that outlives its connection, fails it.
 
 Two things to know when writing such a test. A mutex is not something the bubble waits for, so a test that deadlocks on one hangs instead of failing. And an event at the very instant a timer fires comes after the timer only if the test has waited for the bubble to settle (`synctest.Wait`) after its sleep, which the scenarios do before every event.
+
+## Spec of the upload
+
+The scenario tests try many orders of events, and not all. For the upload, a spec does: `spec/upload.qnt` describes in [Quint](https://quint.sh) what the uploader does with each event, and [goint](https://github.com/ymmt2005/goint) visits every state that the spec can reach. See [ADR 0059](../ADR/0059-spec-of-the-upload.md).
+
+- **The model.** A file is a row of blocks, and a write brings one. Blocks ahead of the others are held, blocks in a row fill a part, a full part is sent while the next one fills, and the close stores the file with one request or completes a multipart upload. The events are the calls of the client (a write, the close), the end of the connection, the end of its context, and each answer of the storage service, good or bad, for each request by itself. After an event the uploader goes on until it waits, as the code does. It serves one call at a time, which is what its mutex makes of the writes of a session. The model is small: six blocks, parts of two, two parts at a time, two blocks held.
+- **What must hold** in every state: the close reports a file as stored if and only if it is; a stored file is the blocks in their order, with every block whose write was accepted; a lost connection or a block written twice leaves no file; no write is accepted after a failure; the limits on held blocks and on parts on their way are kept; the completion, the abort and the end of the close find no part on its way; the storage service gets no request that it must refuse; a multipart upload is completed, or its abort is asked for, once. And in every run without end: a write returns and a close ends, if the storage service answers.
+- **Mutants.** Above the line of each rule, a comment takes the rule away, and names what must notice. `goint check` fails if a mutant breaks nothing, and if an invariant has no mutant: a property that is true because it says nothing does not pass.
+- **The code against the model.** `TestUploaderFollowsTheSpec` gets runs from the spec that together have every kind of step, and makes each happen in a real uploader, over a storage service whose requests wait until the run answers them. After each step it compares the uploader and the storage service with the state of the spec: what is stored, which request waits, which parts are on their way, and, while no call holds the mutex, the fields of the uploader. It runs in a `testing/synctest` bubble, which says when the uploader has come to rest. So a change of the code that the spec does not have fails the test, and so does the reverse.
+
+What the spec leaves out: writes of other sizes than a block, the files of parts, the limit on the number of parts, the rates of a tenant, and the goroutines themselves, which the scenario tests and the race detector have. Where a free slot and a context that is done meet, Go chooses which the uploader sees: the model has both, the test of the code neither. Before it was trusted, the test was run against the uploader with bugs put in on purpose.
 
 ## Fault tests
 
@@ -93,6 +105,7 @@ s3rp is run through its `s3tests-harness` command, which serves the gateway with
 | Command | What it does |
 |---|---|
 | `make test` | Unit tests and scenario tests. Integration tests are skipped |
+| `make spec` | Checks the specs under `spec/` in every state, with their mutants |
 | `make fuzz` | Each fuzz test for 30 seconds (`FUZZTIME`), making new scenarios |
 | `make test-integration` | Starts versitygw, runs all tests, stops versitygw |
 | `make test-integration-s3rp` | The same with s3rp, including the tenant isolation test |
@@ -136,7 +149,7 @@ How to run it and how to add a client is in [clients/README.md](../../clients/RE
 
 | Workflow | When | What |
 |---|---|---|
-| `test` | every push and pull request | Unit and integration tests against versitygw and against s3rp, and once more against each with the first attempt of every call to the storage service failing (the request lost against versitygw, the answer lost against s3rp), on each supported Go version |
+| `test` | every push and pull request | The check of the specs, and unit and integration tests against versitygw and against s3rp, and once more against each with the first attempt of every call to the storage service failing (the request lost against versitygw, the answer lost against s3rp), on each supported Go version |
 | `clients` | weekly, on demand, and on pull requests that touch `clients/` | The client compatibility run, once per backend |
 | `clients-bump` | weekly and on demand | Bumps the pinned versions of the clients and the backends, as one pull request for a person to approve and merge |
 

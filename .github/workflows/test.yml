@@ -7,7 +7,6 @@ jobs:
     strategy:
       matrix:
         go:
-          - "1.26"
           - "1.27"
     name: Build
     runs-on: ubuntu-latest
@@ -32,6 +31,11 @@ jobs:
           # toolchain (GOTOOLCHAIN=local); for this step only, let go fetch
           # the one s3rp asks for. The tests still run on the matrix's Go.
           GOTOOLCHAIN: auto
+
+      # the specs under spec/, in every state
+      - name: Check the specs
+        run: |
+          make spec
 
       - name: Build & Test (versitygw)
         run: |

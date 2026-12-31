@@ -1,4 +1,4 @@
-.PHONY: clean test fuzz test-integration test-integration-s3rp run-versitygw run-local install dist
+.PHONY: clean test spec fuzz test-integration test-integration-s3rp run-versitygw run-local install dist
 
 # Local S3-compatible server (versitygw) used for verification.
 # Each directory under VGW_DIR is a bucket.
@@ -28,6 +28,12 @@ clean:
 # made at random anew.
 test:
 	go test -race -count=1 ./...
+
+# Every state of the specs under spec/, with goint (the version of go.mod):
+# their invariants and temporal properties hold, and each mutant in them
+# breaks what it names.
+spec:
+	go tool goint check ./...
 
 # Each fuzz test for FUZZTIME, making new inputs. A failing input is kept
 # under testdata/fuzz and then runs with the other tests.

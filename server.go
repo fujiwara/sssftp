@@ -477,11 +477,9 @@ func (s *Server) sshConfig(ctx context.Context) (*ssh.ServerConfig, []ssh.Signer
 		return nil, nil, err
 	}
 	cfg := &ssh.ServerConfig{
-		Config: ssh.Config{
-			KeyExchanges: algorithms.KeyExchanges,
-			Ciphers:      algorithms.Ciphers,
-			MACs:         algorithms.MACs,
-		},
+		KeyExchanges:            algorithms.KeyExchanges,
+		Ciphers:                 algorithms.Ciphers,
+		MACs:                    algorithms.MACs,
 		PublicKeyAuthAlgorithms: algorithms.PublicKeyAuths,
 		MaxAuthTries:            s.MaxAuthTries,
 		// No software version: it would tell an attacker what to look up.

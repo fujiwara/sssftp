@@ -1,6 +1,6 @@
 # 0040: Scenario tests for the logic that runs concurrently
 
-- Status: Accepted
+- Status: Superseded by 0059 in rejecting a formal model; the rest stands
 - Date: 2026-12-02
 
 ## Context
