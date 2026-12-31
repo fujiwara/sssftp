@@ -3,6 +3,7 @@ package sssftp
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
@@ -552,6 +553,12 @@ func TestUploaderFollowsTheSpec(t *testing.T) {
 	for i, h := range histories {
 		steps += len(h.States) - 1
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			// In FIPS 140 mode the uploader cannot tell that the object
+			// is the one it sent (multipartETag), and takes a
+			// completion whose answer was lost for a failure.
+			if fips140.Enabled() && slices.ContainsFunc(h.States[1:], func(s specState) bool { return s.Did == "CompleteLost" }) {
+				t.Skip("a lost completion is not recognized in FIPS 140 mode")
+			}
 			synctest.Test(t, func(t *testing.T) {
 				d := newSpecDriver(t, sizes)
 				defer d.end(t)
