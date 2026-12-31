@@ -1,6 +1,6 @@
 module github.com/fujiwara/sssftp
 
-go 1.26.9
+go 1.27.0
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.48.2
@@ -11,6 +11,7 @@ require (
 	github.com/fujiwara/s3fault v0.0.2
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/pkg/sftp v1.13.13
+	github.com/ymmt2005/goint v0.3.2-0.20261230210228-69d57d40f83e
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.47.0
@@ -35,6 +36,7 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
+	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0 // indirect
 	github.com/kr/fs v0.1.0 // indirect
@@ -49,3 +51,5 @@ require (
 	google.golang.org/grpc v1.83.2 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+tool github.com/ymmt2005/goint/cmd/goint

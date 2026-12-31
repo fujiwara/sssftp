@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ymmt2005/goint/main/goint.schema.json
+models:
+  - module: upload_design
+    temporal: [closes, returns]
+
+# upload_spec_test.go reads the spec itself, so no file is written.

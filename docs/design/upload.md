@@ -93,6 +93,10 @@ These cannot be expressed as a streamed multipart upload. Each returns an error 
 
 Opening a file for writing always replaces the whole object.
 
+## The spec
+
+What the uploader does with each write, each answer of the storage service, a lost connection and the close is also written down as a spec, `spec/upload.qnt`, with the rules that hold whatever the order of these events. A model checker visits every state of it, and a test replays its runs in the uploader, so a change of the uploader is a change of the spec as well. See [testing.md](testing.md#spec-of-the-upload) and [ADR 0059](../ADR/0059-spec-of-the-upload.md).
+
 ## Requests that follow a close
 
 A client may rename, read or remove a file right after closing it. The close is what completes the upload, and it can take as long as S3 takes to complete a multipart upload.
