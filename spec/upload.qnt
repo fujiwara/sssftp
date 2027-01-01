@@ -498,67 +498,8 @@ module upload_histories {
 
   var up: Uploader
   var store: Storage
-  /// The event of the last step.
-  var did: Event
-  /// The histories have a step for each value of this.
-  var kind: Kind
 
-  type Kind = {
-    event: str,
-    // For a write: where its block is.
-    block: str,
-    // Before the event.
-    from: Pc,
-    wasClosed: bool,
-    // After it.
-    pc: Pc,
-    op: Op,
-    err: Reason,
-    upload: Upload,
-    held: int,
-    inFlight: int,
-    done: int,
-    // The parts were confirmed in their order.
-    ordered: bool,
-    lost: bool,
-    canceled: bool,
-  }
-
-  pure def name(e: Event): str = match e {
-    | Write(_) => "Write"
-    | Close => "Close"
-    | Lose => "Lose"
-    | Cancel => "Cancel"
-    | CreateOk => "CreateOk"
-    | CreateErr => "CreateErr"
-    | SlotWins => "SlotWins"
-    | CancelWins => "CancelWins"
-    | PartOk(_) => "PartOk"
-    | PartErr(_) => "PartErr"
-    | PutOk => "PutOk"
-    | PutErr => "PutErr"
-    | CompleteOk => "CompleteOk"
-    | CompleteErr => "CompleteErr"
-    | CompleteLost => "CompleteLost"
-    | AbortOk => "AbortOk"
-    | AbortErr => "AbortErr"
-  }
-
-  pure def kindOf(before: World, e: Event, w: World): Kind = {
-    event: name(e),
-    block: match e {
-      | Write(b) =>
-        if (b < before.up.pos) "written" else if (b == before.up.pos) "next" else if (before.up.held.contains(b)) "held" else "ahead"
-      | _ => ""
-    },
-    from: before.up.pc, wasClosed: before.up.closed,
-    pc: w.up.pc, op: w.up.op, err: w.up.err, upload: w.store.upload,
-    held: w.up.held.size(), inFlight: w.up.inFlight.keys().size(), done: w.up.done.length(), ordered: w.up.done == inOrder(w.up.done),
-    lost: w.up.lost, canceled: w.up.canceled,
-  }
-
-  /// The event of the first state is none: no step led to it.
-  action historyInit = all { up' = FRESH.up, store' = FRESH.store, did' = Close, kind' = kindOf(FRESH, Close, FRESH) }
+  action historyInit = all { up' = FRESH.up, store' = FRESH.store }
 
   action historyStep = {
     nondet e = CLIENT.union(ANSWERS).oneOf()
@@ -568,8 +509,6 @@ module upload_histories {
       later.up.pc != SlotRace,
       up' = later.up,
       store' = later.store,
-      did' = e,
-      kind' = kindOf({ up: up, store: store }, e, later),
     }
   }
 }

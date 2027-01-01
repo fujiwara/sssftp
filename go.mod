@@ -11,7 +11,7 @@ require (
 	github.com/fujiwara/s3fault v0.0.2
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/pkg/sftp v1.13.13
-	github.com/ymmt2005/goint v0.3.2-0.20261230210228-69d57d40f83e
+	github.com/ymmt2005/goint v0.4.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.47.0

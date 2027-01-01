@@ -57,7 +57,6 @@ type (
 	specState struct {
 		Up    specUploader `json:"up"`
 		Store specStorage  `json:"store"`
-		Did   mbt.Variant  `json:"did"`
 	}
 	specUploader struct {
 		Pc         mbt.Variant   `json:"pc"`
@@ -556,13 +555,23 @@ func TestUploaderFollowsTheSpec(t *testing.T) {
 			// In FIPS 140 mode the uploader cannot tell that the object
 			// is the one it sent (multipartETag), and takes a
 			// completion whose answer was lost for a failure.
-			if fips140.Enabled() && slices.ContainsFunc(h.States[1:], func(s specState) bool { return s.Did == "CompleteLost" }) {
+			events := make([]mbt.Variant, len(h.Steps))
+			for n, s := range h.Steps[1:] {
+				var with struct {
+					E mbt.Variant `json:"e"`
+				}
+				if err := s.With(&with); err != nil {
+					t.Fatal(err)
+				}
+				events[n+1] = with.E
+			}
+			if fips140.Enabled() && slices.Contains(events, "CompleteLost") {
 				t.Skip("a lost completion is not recognized in FIPS 140 mode")
 			}
 			synctest.Test(t, func(t *testing.T) {
 				d := newSpecDriver(t, sizes)
 				defer d.end(t)
-				h.Replay(t, func(n int) error { return d.step(h.States[n].Did) }, d.compare)
+				h.Replay(t, func(n int) error { return d.step(events[n]) }, d.compare)
 			})
 		})
 	}

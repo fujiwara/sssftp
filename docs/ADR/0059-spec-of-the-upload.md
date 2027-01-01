@@ -1,6 +1,6 @@
 # 0059: A spec of the upload, checked in every state and against the code
 
-- Status: Accepted
+- Status: Superseded by 0060 in the version of goint and in how the runs of the replay are chosen; the rest stands
 - Date: 2026-12-31
 
 ## Context
