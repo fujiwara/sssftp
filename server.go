@@ -318,10 +318,14 @@ func (s *Server) algorithms() (ssh.Algorithms, error) {
 // splitCertType splits the name of a key type into the format of the key
 // and, for a certificate, the suffix that its type and the host key
 // algorithms it is offered with end in: "-cert-v01@openssh.com" for most,
-// "-cert-v01@golang.org" for ML-DSA. The suffix is empty for a plain key.
+// "-cert-v01@golang.org" for ML-DSA, and "-cert" alone for the composite of
+// ML-DSA and Ed25519. The suffix is empty for a plain key.
 func splitCertType(keyType string) (format, suffix string) {
 	if i := strings.Index(keyType, "-cert-v01@"); i >= 0 {
 		return keyType[:i], keyType[i:]
+	}
+	if format, ok := strings.CutSuffix(keyType, "-cert"); ok {
+		return format, "-cert"
 	}
 	return keyType, ""
 }
