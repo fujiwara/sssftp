@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.1.5](https://github.com/fujiwara/sssftp/compare/v0.1.4...v0.1.5) - 2027-01-02
+
+- Add a spec of the upload, checked with goint by @fujiwara in https://github.com/fujiwara/sssftp/pull/119
+- Move to goint 0.4.0 by @fujiwara in https://github.com/fujiwara/sssftp/pull/129
+- Bump the pins of the client run and the test backends by @github-actions[bot] in https://github.com/fujiwara/sssftp/pull/117
+- Bump jdx/mise-action from 5.3.0 to 5.8.0 by @dependabot[bot] in https://github.com/fujiwara/sssftp/pull/121
+- Bump Songmu/tagpr from 1.22.0 to 1.22.1 by @dependabot[bot] in https://github.com/fujiwara/sssftp/pull/122
+- Bump the aws-sdk-go-v2 group with 3 updates by @dependabot[bot] in https://github.com/fujiwara/sssftp/pull/123
+- Bump go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp from 1.47.0 to 1.48.0 by @dependabot[bot] in https://github.com/fujiwara/sssftp/pull/126
+- Bump golang.org/x/crypto to 0.62.0 by @fujiwara in https://github.com/fujiwara/sssftp/pull/130
+- Bump github.com/aws/smithy-go/tracing/smithyoteltracing from 1.0.40 to 1.0.52 by @dependabot[bot] in https://github.com/fujiwara/sssftp/pull/124
+
 ## [v0.1.4](https://github.com/fujiwara/sssftp/compare/v0.1.3...v0.1.4) - 2026-12-27
 
 - Limit the bandwidth of a tenant by @fujiwara in https://github.com/fujiwara/sssftp/pull/114
