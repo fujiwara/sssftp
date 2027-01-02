@@ -94,6 +94,9 @@ func TestSplitCertType(t *testing.T) {
 		// ML-DSA certificates are named by another authority.
 		{ssh.KeyAlgoMLDSA65, "ssh-mldsa-65", ""},
 		{ssh.CertAlgoMLDSA65v01Go, "ssh-mldsa-65", "-cert-v01@golang.org"},
+		// The composite with Ed25519 has no version and no authority.
+		{ssh.KeyAlgoMLDSA44Ed25519, "ssh-mldsa44-ed25519", ""},
+		{ssh.CertAlgoMLDSA44Ed25519, "ssh-mldsa44-ed25519", "-cert"},
 	} {
 		format, suffix := splitCertType(tc.keyType)
 		if format != tc.format || suffix != tc.suffix {
